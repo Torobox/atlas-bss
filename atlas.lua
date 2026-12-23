@@ -129,8 +129,10 @@ local v114, v115, v116, v117, v118, v119, v120, v121, v122, v123
 -- Themes: bg, panel, btn, ctrl, fill, accent, modal, text, muted, dim, divider, veil, onAccent
 local AT_ROLES = { "bg", "panel", "btn", "ctrl", "fill", "accent", "modal", "text", "muted", "dim", "divider", "veil", "onAccent" }
 local AtlasThemes = {}
+local AtlasCustom = {}
 local AtlasTheme
 local AtlasSetTheme
+local AtlasThemeChanged
 local AtlasThemeOrder = { "Dark", "Light", "Midnight", "Ocean", "Amethyst", "Emerald", "Crimson", "Sand" }
 
 local function AT(name, ...)
@@ -143,6 +145,57 @@ local function AT(name, ...)
 	end
 
 	AtlasThemes[name] = theme
+end
+
+local function AtlasRGB(c)
+	return { math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5) }
+end
+
+local function AtlasThemeToPalette(theme)
+	local pal = {}
+
+	for _, role in ipairs(AT_ROLES) do
+		pal[role] = AtlasRGB(theme[role])
+	end
+
+	return pal
+end
+
+local function AtlasBuildTheme(name, pal)
+	local theme = { name = name }
+
+	for _, role in ipairs(AT_ROLES) do
+		local c = pal[role] or { 0, 0, 0 }
+		local r = math.clamp(math.floor(tonumber(c[1]) or 0), 0, 255)
+		local g = math.clamp(math.floor(tonumber(c[2]) or 0), 0, 255)
+		local b = math.clamp(math.floor(tonumber(c[3]) or 0), 0, 255)
+		theme[role] = Color3.fromRGB(r, g, b)
+	end
+
+	return theme
+end
+
+local function AtlasLoadCustomThemes()
+	if not isfile or not isfile("atlas/themes.json") then
+		return
+	end
+
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, readfile("atlas/themes.json"))
+
+	if not ok or type(data) ~= "table" then
+		return
+	end
+
+	for name, pal in pairs(data) do
+		if type(name) == "string" and type(pal) == "table" and not AtlasThemes[name] then
+			AtlasCustom[name] = pal
+			AtlasThemes[name] = AtlasBuildTheme(name, pal)
+		end
+	end
+end
+
+local function AtlasSaveCustomThemes()
+	pcall(writefile, "atlas/themes.json", HttpService:JSONEncode(AtlasCustom))
 end
 
 AT("Dark", { 21, 22, 23 }, { 30, 30, 30 }, { 42, 42, 42 }, { 52, 53, 56 }, { 65, 67, 71 }, { 41, 74, 122 }, { 27, 27, 29 }, { 255, 255, 255 }, { 200, 200, 200 }, { 237, 237, 237 }, { 56, 56, 56 }, { 255, 255, 255 }, { 255, 255, 255 })
@@ -2096,6 +2149,10 @@ do
 
 				if not quiet then
 					t7.log("Theme changed to " .. name)
+				end
+
+				if AtlasThemeChanged then
+					pcall(AtlasThemeChanged, name)
 				end
 			end
 			t18.SetTheme = function(name)
@@ -126204,6 +126261,7 @@ if not t4.config then
 	end
 end
 
+AtlasLoadCustomThemes()
 AtlasSetTheme(t2.misc.theme or "Dark", true)
 
 if isfile("atlascache-" .. LocalPlayer.Name .. ".json") then
@@ -129417,7 +129475,25 @@ do
 	end, 96)
 	Movement.Toggle(true)
 
-	local ThemeDropdown = Settings.AddDropdown("Theme", AtlasThemeOrder, nil, function(u)
+	local themeNames = {}
+
+	for _, n in ipairs(AtlasThemeOrder) do
+		table.insert(themeNames, n)
+	end
+
+	local customNames = {}
+
+	for name in pairs(AtlasCustom) do
+		table.insert(customNames, name)
+	end
+
+	table.sort(customNames)
+
+	for _, n in ipairs(customNames) do
+		table.insert(themeNames, n)
+	end
+
+	local ThemeDropdown = Settings.AddDropdown("Theme", themeNames, nil, function(u)
 		if u and u ~= _G.theme then
 			t2.misc.theme = u
 			AtlasSetTheme(u)
@@ -129426,6 +129502,16 @@ do
 	end)
 
 	ThemeDropdown.SetValue(t2.misc.theme or "Dark")
+
+	local syncEditor
+
+	AtlasThemeChanged = function(name)
+		ThemeDropdown.SetValue(name)
+
+		if syncEditor then
+			syncEditor()
+		end
+	end
 
 	local config2 = t4.config
 	local now
@@ -129599,6 +129685,201 @@ do
 		Size = 200
 	})
 	Settings.Toggle(true, true)
+
+	local ThemeEditor = config.AddFolder("Theme Editor")
+	local roleList = {
+		{ "Background", "bg" },
+		{ "Panels", "panel" },
+		{ "Buttons", "btn" },
+		{ "Controls", "ctrl" },
+		{ "Fill / Sliders", "fill" },
+		{ "Accent", "accent" },
+		{ "Popups", "modal" },
+		{ "Text", "text" },
+		{ "Muted Text", "muted" },
+		{ "Bright Text", "dim" },
+		{ "Dividers", "divider" },
+		{ "Overlay", "veil" },
+		{ "Text On Accent", "onAccent" }
+	}
+	local roleNames = {}
+	local roleKeys = {}
+
+	for _, r in ipairs(roleList) do
+		table.insert(roleNames, r[1])
+		roleKeys[r[1]] = r[2]
+	end
+
+	local selectedRole = "accent"
+	local syncing = false
+	local sliderValues = { r = 0, g = 0, b = 0 }
+	local pendingName
+	local pendingScheduled
+	local ensureEditable
+	local editRoleColor
+
+	local function queueThemeApply(name)
+		pendingName = name
+
+		if pendingScheduled then
+			return
+		end
+
+		pendingScheduled = true
+		task.delay(0.04, function()
+			pendingScheduled = false
+
+			local n = pendingName
+
+			if n and AtlasThemes[n] then
+				AtlasSetTheme(n, true)
+				t2.misc.theme = n
+				pcall(v38)
+			end
+		end)
+	end
+
+	local info = ThemeEditor.AddLabel("")
+	local roleDropdown
+
+	roleDropdown = ThemeEditor.AddDropdown("Color Role", roleNames, nil, function(u)
+		if roleKeys[u] then
+			selectedRole = roleKeys[u]
+
+			if syncEditor then
+				syncEditor()
+			end
+		end
+	end)
+	roleDropdown.SetValue("Accent")
+
+	local function channelHandler()
+		return function()
+			if syncing then
+				return
+			end
+
+			editRoleColor(selectedRole, sliderValues.r, sliderValues.g, sliderValues.b, true)
+		end
+	end
+
+	local redSlider = ThemeEditor.AddSlider("Red", channelHandler(), 0, 255, sliderValues, "r", { Left = true })
+	local greenSlider = ThemeEditor.AddSlider("Green", channelHandler(), 0, 255, sliderValues, "g", { Left = true })
+	local blueSlider = ThemeEditor.AddSlider("Blue", channelHandler(), 0, 255, sliderValues, "b", { Left = true })
+	local hexBox = ThemeEditor.AddTextBox("Hex (#RRGGBB)", function(text)
+		if syncing then
+			return
+		end
+
+		local s = string.gsub(tostring(text or ""), "#", "")
+
+		if #s == 3 then
+			s = string.gsub(s, "(.)", "%1%1")
+		end
+
+		if #s == 6 and not string.find(s, "[^%x]") then
+			editRoleColor(selectedRole, tonumber(string.sub(s, 1, 2), 16), tonumber(string.sub(s, 3, 4), 16), tonumber(string.sub(s, 5, 6), 16))
+		else
+			t18.Notify("Theme", "Invalid hex color, use #RRGGBB")
+		end
+	end, nil, nil, { Clear = true, Size = 150 })
+	ThemeEditor.AddHorizontalAlignment(6)
+	ThemeEditor.AddButton("New Custom Theme", function()
+		ensureEditable(true)
+		syncEditor()
+		ThemeEditor.Refresh()
+	end, 150)
+	ThemeEditor.AddButton("Delete Custom Theme", function()
+		local name = _G.theme
+
+		if not (name and AtlasCustom[name]) then
+			t18.Notify("Theme", "Current theme is built-in")
+			return
+		end
+
+		AtlasCustom[name] = nil
+		AtlasThemes[name] = nil
+		AtlasSaveCustomThemes()
+		ThemeDropdown.Remove(name)
+		t2.misc.theme = "Dark"
+		AtlasSetTheme("Dark")
+		v38()
+		t18.Notify("Theme", "Deleted custom theme: " .. name)
+		ThemeEditor.Refresh()
+	end, 150)
+
+	ensureEditable = function(forceNew)
+		local current = _G.theme
+
+		if not forceNew and current and AtlasCustom[current] then
+			return current, AtlasCustom[current]
+		end
+
+		local base = AtlasThemes[current] or AtlasTheme
+		local name = "My Theme"
+		local i = 2
+
+		while AtlasThemes[name] do
+			name = "My Theme " .. i
+			i += 1
+		end
+
+		local pal = AtlasThemeToPalette(base)
+		AtlasCustom[name] = pal
+		AtlasThemes[name] = AtlasBuildTheme(name, pal)
+		AtlasSaveCustomThemes()
+		t2.misc.theme = name
+		queueThemeApply(name)
+		t18.Notify("Theme", "Created custom theme: " .. name)
+
+		return name, pal
+	end
+
+	editRoleColor = function(role, r, g, b, skipSliders)
+		local name, pal = ensureEditable(false)
+
+		pal[role] = {
+			math.clamp(math.floor(tonumber(r) or 0), 0, 255),
+			math.clamp(math.floor(tonumber(g) or 0), 0, 255),
+			math.clamp(math.floor(tonumber(b) or 0), 0, 255)
+		}
+
+		AtlasThemes[name] = AtlasBuildTheme(name, pal)
+		AtlasSaveCustomThemes()
+		t2.misc.theme = name
+		ThemeDropdown.SetValue(name)
+		queueThemeApply(name)
+		syncEditor(skipSliders)
+	end
+
+	syncEditor = function(skipSliders)
+		local name = _G.theme or "Dark"
+		local theme = AtlasThemes[name] or AtlasTheme
+		local pal = AtlasCustom[name] or AtlasThemeToPalette(theme)
+		local c = pal[selectedRole] or { 0, 0, 0 }
+
+		info.Text = "Current: " .. name .. (AtlasCustom[name] and " (custom)" or " (built-in)")
+		syncing = true
+
+		if not skipSliders then
+			if sliderValues.r ~= c[1] then
+				redSlider.Set(c[1])
+			end
+
+			if sliderValues.g ~= c[2] then
+				greenSlider.Set(c[2])
+			end
+
+			if sliderValues.b ~= c[3] then
+				blueSlider.Set(c[3])
+			end
+		end
+
+		hexBox.Set(string.format("#%02X%02X%02X", c[1], c[2], c[3]))
+		syncing = false
+	end
+
+	syncEditor()
 end
 
 do
