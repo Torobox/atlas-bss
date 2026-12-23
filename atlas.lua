@@ -132981,6 +132981,16 @@ do
 			end)
 		end
 
+		-- stop the tracks the game's Animate script has already started,
+		-- otherwise they keep blending with / overriding the new pack
+		pcall(function()
+			for _, existing in ipairs(animator:GetPlayingAnimationTracks()) do
+				existing:Stop(0)
+			end
+		end)
+
+		local loadedCount = 0
+
 		local function makeTrack(id, looped)
 			if not id then
 				return nil
@@ -132988,19 +132998,33 @@ do
 
 			local anim = Instance.new("Animation")
 			anim.AnimationId = "rbxassetid://" .. tostring(id)
+			anim.Parent = character
 
 			local ok, track = pcall(function()
 				return animator:LoadAnimation(anim)
 			end)
 
 			if not ok or not track then
+				local ok2, track2 = pcall(function()
+					return humanoid:LoadAnimation(anim)
+				end)
+
+				if ok2 then
+					track = track2
+				end
+			end
+
+			if not track then
 				return nil
 			end
 
-			track.Looped = looped
 			pcall(function()
-				track.Priority = Enum.AnimationPriority.Movement
+				track.Looped = looped
 			end)
+			pcall(function()
+				track.Priority = Enum.AnimationPriority.Action
+			end)
+			loadedCount += 1
 
 			return track
 		end
@@ -133166,8 +133190,16 @@ do
 			end
 		end
 
+		if loadedCount == 0 then
+			stopAnimController(character)
+
+			return false
+		end
+
 		ctrl.conn = RunService.Heartbeat:Connect(update)
 		update()
+
+		return true
 	end
 
 	local function applyPackTo(packName, character, gen)
@@ -133237,7 +133269,15 @@ do
 
 			-- Play the pack directly through the Animator. This does not rely on
 			-- restarting the game's Animate script (which does not always reload).
-			startAnimController(character, humanoid, animate, pack)
+			if startAnimController(character, humanoid, animate, pack) then
+				t18.Notify("Animations", "Applied pack: " .. packName)
+			else
+				if animate then
+					restartAnimate(character, animate, humanoid)
+				end
+
+				t18.Notify("Animations", "Could not load " .. packName .. " animations")
+			end
 		else
 			stopAnimController(character)
 
