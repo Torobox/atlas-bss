@@ -130,9 +130,16 @@ local v114, v115, v116, v117, v118, v119, v120, v121, v122, v123
 local AT_ROLES = { "bg", "panel", "btn", "ctrl", "fill", "accent", "modal", "text", "muted", "dim", "divider", "veil", "onAccent" }
 local AtlasThemes = {}
 local AtlasCustom = {}
+local AtlasFolders = {}
 local AtlasTheme
 local AtlasSetTheme
 local AtlasThemeChanged
+local AtlasFlushConfig
+local AtlasApplyWindowState
+local AtlasSaveWindowState
+local AtlasScale = 1
+local AtlasEditPending
+local AtlasEditScheduled
 local AtlasThemeOrder = { "Dark", "Light", "Midnight", "Ocean", "Amethyst", "Emerald", "Crimson", "Sand" }
 
 local function AT(name, ...)
@@ -661,6 +668,8 @@ do
 		},
 		misc = {
 			theme = "Dark",
+			themecontrast = true,
+			uiscale = 1,
 			autorejoin2 = false,
 			anonymous = false,
 			mobiletoggle = false,
@@ -1660,11 +1669,24 @@ do
 			end
 		end
 	end
+	local saveScheduled = false
+
+	AtlasFlushConfig = function()
+		if saveScheduled then
+			saveScheduled = false
+
+			if t2 and t4 and t4.config then
+				pcall(writefile, "atlas/" .. t4.config .. ".json", HttpService:JSONEncode(t2))
+			end
+		end
+	end
+
 	v38 = function(p18)
 		if p18 then
 			writefile("atlascache-" .. LocalPlayer.Name .. ".json", HttpService:JSONEncode(t3))
-		else
-			writefile("atlas/" .. t4.config .. ".json", HttpService:JSONEncode(t2))
+		elseif not saveScheduled then
+			saveScheduled = true
+			task.delay(0.35, AtlasFlushConfig)
 		end
 	end
 
@@ -1979,8 +2001,8 @@ do
 				if u197 and (u.UserInputType == Enum.UserInputType.MouseMovement or u.UserInputType == Enum.UserInputType.Touch) then
 					for N, z in pairs(u197) do
 						if z == "resize" or z == "resize2" then
-							local Q = u.Position.X - N.AbsolutePosition.X
-							local g = u.Position.Y - N.AbsolutePosition.Y
+							local Q = (u.Position.X - N.AbsolutePosition.X) / AtlasScale
+							local g = (u.Position.Y - N.AbsolutePosition.Y) / AtlasScale
 							local s = z == "resize" and vector2 or vector24
 
 							if Q >= s.X and g >= s.Y then
@@ -2020,7 +2042,7 @@ do
 							N(u)
 						else
 							local Q = z[2]
-							local g = u.Position - z[1]
+							local g = (u.Position - z[1]) / AtlasScale
 
 							N.Position = UDim2.new(Q.X.Scale, Q.X.Offset + g.X, Q.Y.Scale, Q.Y.Offset + g.Y)
 						end
@@ -2029,7 +2051,12 @@ do
 			end))
 			t17:Add("stopdrag", UserInputService.InputEnded:Connect(function(u)
 				if u.UserInputType == Enum.UserInputType.MouseButton1 or u.UserInputType == Enum.UserInputType.Touch then
+					local wasDragging = u197 ~= nil
 					u197 = nil
+
+					if wasDragging and AtlasSaveWindowState then
+						AtlasSaveWindowState()
+					end
 				end
 			end))
 			title = _G.title and string.find(string.lower(_G.title), "atlas") and not string.find(string.lower(_G.title), "pre") and not string.find(string.lower(_G.title), "paid") and _G.title or "Atlas v1.0"
@@ -2042,6 +2069,7 @@ do
 
 				if not quiet then
 					AtlasAccentOverride = nil
+					AtlasEditPending = nil
 				end
 
 				local accent = AtlasAccentOverride or new.accent
@@ -2127,9 +2155,7 @@ do
 					end
 
 					for _, child in ipairs(obj:GetChildren()) do
-						if child.Name ~= "Tooltip" then
-							recolor(child)
-						end
+						recolor(child)
 					end
 				end
 
@@ -2173,6 +2199,48 @@ do
 			t18.Themes = AtlasThemes
 			_G.atlasSetTheme = t18.SetTheme
 			_G.atlasThemes = AtlasThemes
+
+			local uiScaleObj = Instance.new("UIScale")
+			uiScaleObj.Parent = ScreenGui
+
+			AtlasApplyWindowState = function()
+				local misc = t2 and t2.misc
+
+				if not misc then
+					return
+				end
+
+				local scale = math.clamp(tonumber(misc.uiscale) or 1, 0.7, 1.3)
+				AtlasScale = scale
+				uiScaleObj.Scale = scale
+
+				local state = misc.uistate
+
+				if type(state) == "table" then
+					local w = math.clamp(math.floor(tonumber(state.w) or vector22.X), 450, 4000)
+					local h = math.clamp(math.floor(tonumber(state.h) or vector22.Y), 280, 3000)
+					local x = math.clamp(math.floor(tonumber(state.x) or 5), -w + 80, 4000)
+					local y = math.clamp(math.floor(tonumber(state.y) or 100), -h + 60, 4000)
+					vector22 = Vector2.new(w, h)
+					u47.Size = UDim2.new(0, w, 0, h)
+					u47.Position = UDim2.new(0, x, 0, y)
+				end
+			end
+
+			AtlasSaveWindowState = function()
+				if not (t2 and t2.misc and u47) then
+					return
+				end
+
+				local state = t2.misc.uistate or {}
+				state.x = math.floor(u47.Position.X.Offset)
+				state.y = math.floor(u47.Position.Y.Offset)
+				state.w = math.floor(vector22.X)
+				state.h = math.floor(vector22.Y)
+				t2.misc.uistate = state
+				v38()
+			end
+
 			v208 = ScreenGui.AbsoluteSize.X >= 850 and ScreenGui.AbsoluteSize.Y >= 500
 
 			if _G.background then
@@ -3157,23 +3225,61 @@ do
 					ImageLabel2.Size = UDim2.new(0, 12, 0, 12)
 					ImageLabel2.Parent = Frame5
 					TextBox.Changed:Connect(function()
-						if not (#TextBox.Text > 0) or TextBox.Text == "Search" then
-							for _, child in ipairs(ScrollingFrame2:GetChildren()) do
-								if child.Name == "TextButton" then
-									child.Visible = true
-								end
-							end
-						else
-							for _, child in ipairs(ScrollingFrame2:GetChildren()) do
-								if child.Name == "TextButton" then
-									child.Visible = string.find(string.lower(child.Text), string.lower(TextBox.Text), 1, true) ~= nil
-								end
-							end
+						local q = string.lower(TextBox.Text)
+						local isEmpty = #q == 0 or TextBox.Text == "Search"
 
-							for _, v1 in pairs(t33) do
-								if string.find(string.lower(v1[1]), string.lower(TextBox.Text), 1, true) then
-									v1[2].Visible = true
+						for _, child in ipairs(ScrollingFrame2:GetChildren()) do
+							if child.Name == "TextButton" then
+								local tabName = string.match(child.Text, "^%s*(.-)%s*$")
+								local tabMatch = isEmpty or string.find(string.lower(tabName), q, 1, true) ~= nil
+								local frames = {}
+
+								if t19[tabName] then
+									table.insert(frames, t19[tabName])
 								end
+
+								if t19[tabName .. "2"] then
+									table.insert(frames, t19[tabName .. "2"])
+								end
+
+								local anyMatch = tabMatch
+
+								for _, sf in ipairs(frames) do
+									for _, folder in ipairs(sf:GetDescendants()) do
+										local api = AtlasFolders[folder]
+
+										if api then
+											local matched = tabMatch
+
+											if not matched then
+												for _, d in ipairs(folder:GetDescendants()) do
+													if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+														local text = tostring(d.Text or "")
+
+														if d:IsA("TextBox") and d.PlaceholderText then
+															text = text .. " " .. d.PlaceholderText
+														end
+
+														if #text > 0 and string.find(string.lower(text), q, 1, true) then
+															matched = true
+
+															break
+														end
+													end
+												end
+											end
+
+											folder.Visible = isEmpty or matched
+
+											if not isEmpty and matched then
+												anyMatch = true
+												pcall(api.Toggle, true)
+											end
+										end
+									end
+								end
+
+								child.Visible = isEmpty or anyMatch
 							end
 						end
 					end)
@@ -4020,8 +4126,8 @@ do
 									end
 
 									local function v463(p96)
-										local v464 = math.clamp(p96.Position.X - clone6.AbsolutePosition.X, 0, clone6.AbsoluteSize.X)
-										local v465 = p91 + v464 / clone6.AbsoluteSize.X * (p92 - p91)
+										local v464 = math.clamp((p96.Position.X - clone6.AbsolutePosition.X) / AtlasScale, 0, clone6.AbsoluteSize.X / AtlasScale)
+										local v465 = p91 + v464 * AtlasScale / clone6.AbsoluteSize.X * (p92 - p91)
 
 										TweenService:Create(Indicator2, TweenInfo.new(0.08, Enum.EasingStyle.Linear, Enum.EasingDirection.In), {
 											Size = UDim2.new(0, v464, 0, 20)
@@ -4054,7 +4160,7 @@ do
 										Set = function(p97)
 											local v468 = v208 and p53
 
-											v468 = v468 and ImageLabel.AbsoluteSize.X * 0.5 - 47 - 5 - 10 - 15 or ImageLabel.AbsoluteSize.X - 95 - 5 - 10 - 15
+											v468 = (v468 and ImageLabel.AbsoluteSize.X * 0.5 - 47 - 5 - 10 - 15 or ImageLabel.AbsoluteSize.X - 95 - 5 - 10 - 15) / AtlasScale
 
 											local v469 = math.clamp(tonumber(p97) or 0, p91, p92)
 
@@ -4395,6 +4501,7 @@ do
 								p55,
 								clone2
 							})
+							AtlasFolders[clone5] = t44
 
 							return t44
 						end
@@ -5924,7 +6031,7 @@ do
 					ImageLabel2.Name = "Tooltip"
 					ImageLabel2.BackgroundTransparency = 1
 					ImageLabel2.Image = "rbxassetid://11942813307"
-					ImageLabel2.ImageColor3 = Color3.fromRGB(1, 1, 1)
+					ImageLabel2.ImageColor3 = AtlasTheme.modal
 					ImageLabel2.ImageTransparency = 0.3
 					ImageLabel2.ScaleType = spilled.Enum.Slice
 					ImageLabel2.SliceCenter = Rect.new(512, 512, 512, 512)
@@ -5950,7 +6057,7 @@ do
 					TextLabel.BackgroundTransparency = 1
 					TextLabel.Font = Enum.Font.GothamBold
 					TextLabel.Text = p139
-					TextLabel.TextColor3 = Color3.new(1, 1, 1)
+					TextLabel.TextColor3 = AtlasTheme.text
 					TextLabel.TextSize = 14
 					TextLabel.TextXAlignment = Enum.TextXAlignment.Left
 					TextLabel.Position = UDim2.new(n22, 10, 0, v724 > 0 and 7.5 or 10)
@@ -5963,7 +6070,7 @@ do
 					TextLabel2.BackgroundTransparency = 1
 					TextLabel2.Font = Enum.Font.GothamSemibold
 					TextLabel2.Text = p140
-					TextLabel2.TextColor3 = Color3.new(1, 1, 1)
+					TextLabel2.TextColor3 = AtlasTheme.text
 					TextLabel2.TextSize = 13
 					TextLabel2.TextXAlignment = Enum.TextXAlignment.Left
 					TextLabel2.Position = UDim2.new(0, 10, 0, v724 == 2 and 37.5 or v724 == 1 and 27.5 or 30)
@@ -126096,6 +126203,10 @@ do
 end
 
 ScreenGui.Destroying:Connect(function()
+	if AtlasFlushConfig then
+		pcall(AtlasFlushConfig)
+	end
+
 	stopMovement()
 	t17:CancelAll()
 	t16:CancelAll()
@@ -126261,8 +126372,41 @@ if not t4.config then
 	end
 end
 
+do
+	local okBackup = pcall(function()
+		if not (t4.config and isfile("atlas/" .. t4.config .. ".json")) then
+			return
+		end
+
+		if not isfolder("atlas/backups") then
+			makefolder("atlas/backups")
+		end
+
+		local baseName = string.gsub(t4.config, "[^%w_%- ]", "_")
+		local stamp = os.date("%Y%m%d-%H%M%S")
+		writefile("atlas/backups/" .. baseName .. "-" .. stamp .. ".json", readfile("atlas/" .. t4.config .. ".json"))
+
+		local backups = {}
+
+		for _, f in ipairs(listfiles("atlas/backups")) do
+			local norm = string.gsub(f, "\\", "/")
+
+			if string.find(norm, "atlas/backups/" .. baseName .. "-", 1, true) then
+				table.insert(backups, norm)
+			end
+		end
+
+		table.sort(backups)
+
+		while #backups > 5 do
+			delfile(table.remove(backups, 1))
+		end
+	end)
+end
+
 AtlasLoadCustomThemes()
 AtlasSetTheme(t2.misc.theme or "Dark", true)
+AtlasApplyWindowState()
 
 if isfile("atlascache-" .. LocalPlayer.Name .. ".json") then
 	local ok, result = pcall(HttpService.JSONDecode, HttpService, readfile("atlascache-" .. LocalPlayer.Name .. ".json"))
@@ -129508,6 +129652,12 @@ do
 	AtlasThemeChanged = function(name)
 		ThemeDropdown.SetValue(name)
 
+		local tip = ScreenGui:FindFirstChild("Tooltip")
+
+		if tip then
+			tip.ImageColor3 = AtlasTheme.modal
+		end
+
 		if syncEditor then
 			syncEditor()
 		end
@@ -129570,6 +129720,10 @@ do
 		Size = 200
 	})
 	Settings.AddButton("Export Config To Clipboard", function()
+		if AtlasFlushConfig then
+			AtlasFlushConfig()
+		end
+
 		if isfile("atlas/" .. config2 .. ".json") then
 			local ok, result = pcall(HttpService.JSONDecode, HttpService, readfile("atlas/" .. config2 .. ".json"))
 
@@ -129604,6 +129758,10 @@ do
 		end
 	end, 96)
 	Settings.AddButton("Load Config", function()
+		if AtlasFlushConfig then
+			AtlasFlushConfig()
+		end
+
 		if isfile("atlas/" .. config2 .. ".json") then
 			writefile("atlas-" .. LocalPlayer.Name .. ".json", config2 .. ".json")
 			task.wait(0.1)
@@ -129710,26 +129868,66 @@ do
 		roleKeys[r[1]] = r[2]
 	end
 
+	local accentPresets = {
+		{ "Blue", 58, 110, 220 },
+		{ "Purple", 138, 92, 245 },
+		{ "Pink", 236, 72, 153 },
+		{ "Red", 214, 69, 69 },
+		{ "Orange", 245, 130, 32 },
+		{ "Gold", 234, 179, 8 },
+		{ "Green", 34, 197, 94 },
+		{ "Teal", 20, 184, 166 },
+		{ "Cyan", 6, 182, 212 },
+		{ "Mono", 120, 125, 135 }
+	}
+	local presetNames = {}
+	local presetRGB = {}
+
+	for _, p in ipairs(accentPresets) do
+		table.insert(presetNames, p[1])
+		presetRGB[p[1]] = { p[2], p[3], p[4] }
+	end
+
 	local selectedRole = "accent"
 	local syncing = false
 	local sliderValues = { r = 0, g = 0, b = 0 }
-	local pendingName
-	local pendingScheduled
 	local ensureEditable
 	local editRoleColor
+	local applyPalette
+
+	local function clampCol(v)
+		return math.clamp(math.floor(tonumber(v) or 0), 0, 255)
+	end
+
+	local function colorLuma(c)
+		return (0.299 * c[1] + 0.587 * c[2] + 0.114 * c[3]) / 255
+	end
+
+	local function contrastFor(c)
+		if colorLuma(c) > 0.6 then
+			return { 18, 20, 26 }
+		end
+
+		return { 255, 255, 255 }
+	end
+
+	local function hsvRGB(h, s, v)
+		return AtlasRGB(Color3.fromHSV(h, s, v))
+	end
 
 	local function queueThemeApply(name)
-		pendingName = name
+		AtlasEditPending = name
 
-		if pendingScheduled then
+		if AtlasEditScheduled then
 			return
 		end
 
-		pendingScheduled = true
-		task.delay(0.04, function()
-			pendingScheduled = false
+		AtlasEditScheduled = true
+		task.delay(0.05, function()
+			AtlasEditScheduled = false
 
-			local n = pendingName
+			local n = AtlasEditPending
+			AtlasEditPending = nil
 
 			if n and AtlasThemes[n] then
 				AtlasSetTheme(n, true)
@@ -129737,6 +129935,15 @@ do
 				pcall(v38)
 			end
 		end)
+	end
+
+	applyPalette = function(name, pal, skipSliders)
+		AtlasThemes[name] = AtlasBuildTheme(name, pal)
+		AtlasSaveCustomThemes()
+		t2.misc.theme = name
+		ThemeDropdown.SetValue(name)
+		queueThemeApply(name)
+		syncEditor(skipSliders)
 	end
 
 	local info = ThemeEditor.AddLabel("")
@@ -129781,8 +129988,27 @@ do
 			editRoleColor(selectedRole, tonumber(string.sub(s, 1, 2), 16), tonumber(string.sub(s, 3, 4), 16), tonumber(string.sub(s, 5, 6), 16))
 		else
 			t18.Notify("Theme", "Invalid hex color, use #RRGGBB")
+			syncEditor()
 		end
-	end, nil, nil, { Clear = true, Size = 150 })
+	end, nil, nil, { Size = 150 })
+	ThemeEditor.AddDropdown("Accent Presets", presetNames, nil, function(u)
+		local rgb = presetRGB[u]
+
+		if rgb and not syncing and editRoleColor then
+			editRoleColor("accent", rgb[1], rgb[2], rgb[3])
+		end
+	end)
+	ThemeEditor.AddSwitch("Auto Contrast Text", function(u)
+		if editRoleColor and u and t2.misc.themecontrast and AtlasCustom[_G.theme] then
+			local pal = AtlasCustom[_G.theme]
+
+			if pal and pal.accent then
+				editRoleColor("accent", pal.accent[1], pal.accent[2], pal.accent[3])
+			end
+		end
+	end, "misc", "themecontrast", {
+		Tooltip = "Automatically picks readable text color for the accent"
+	})
 	ThemeEditor.AddHorizontalAlignment(6)
 	ThemeEditor.AddButton("New Custom Theme", function()
 		ensureEditable(true)
@@ -129807,6 +130033,204 @@ do
 		t18.Notify("Theme", "Deleted custom theme: " .. name)
 		ThemeEditor.Refresh()
 	end, 150)
+	ThemeEditor.AddTextBox("Rename Custom Theme", function(text)
+		local old = _G.theme
+
+		if not (old and AtlasCustom[old]) then
+			t18.Notify("Theme", "Current theme is built-in")
+			return
+		end
+
+		local newName = string.match(tostring(text or ""), "^%s*(.-)%s*$")
+
+		if not newName or newName == "" or #newName > 28 or string.find(newName, "[^%w _%-]") then
+			t18.Notify("Theme", "Name: 1-28 chars (letters, digits, _ - space)")
+			return
+		end
+
+		if newName == old then
+			return
+		end
+
+		if AtlasThemes[newName] then
+			t18.Notify("Theme", "Theme name already exists")
+			return
+		end
+
+		local pal = AtlasCustom[old]
+		AtlasCustom[old] = nil
+		AtlasCustom[newName] = pal
+		AtlasThemes[old] = nil
+		AtlasThemes[newName] = AtlasBuildTheme(newName, pal)
+		AtlasSaveCustomThemes()
+		ThemeDropdown.Remove(old)
+		ThemeDropdown.Add(newName)
+		t2.misc.theme = newName
+		AtlasSetTheme(newName, true)
+		ThemeDropdown.SetValue(newName)
+		v38()
+		t18.Notify("Theme", "Renamed to " .. newName)
+	end, nil, nil, {
+		Clear = true,
+		Size = 200
+	})
+	ThemeEditor.AddButton("Reset Role", function()
+		local name = _G.theme
+
+		if not (name and AtlasCustom[name]) then
+			t18.Notify("Theme", "Only custom themes can be reset")
+			return
+		end
+
+		local pal = AtlasCustom[name]
+		local base = AtlasThemes[pal.__base] or AtlasThemes.Dark
+
+		if base and base[selectedRole] then
+			local src = AtlasRGB(base[selectedRole])
+			editRoleColor(selectedRole, src[1], src[2], src[3])
+		end
+	end, 150)
+	ThemeEditor.AddButton("Reset All Colors", function()
+		local name = _G.theme
+
+		if not (name and AtlasCustom[name]) then
+			t18.Notify("Theme", "Only custom themes can be reset")
+			return
+		end
+
+		local pal = AtlasCustom[name]
+		local base = AtlasThemes[pal.__base] or AtlasThemes.Dark
+
+		if not base then
+			return
+		end
+
+		local src = AtlasThemeToPalette(base)
+
+		for _, role in ipairs(AT_ROLES) do
+			pal[role] = src[role]
+		end
+
+		applyPalette(name, pal)
+	end, 150)
+	ThemeEditor.AddButton("Random Theme", function()
+		local name, pal = ensureEditable(false)
+		local h = math.random()
+
+		if math.random() < 0.75 then
+			pal.bg = hsvRGB(h, 0.25, math.random(6, 11) / 100)
+			pal.panel = hsvRGB(h, 0.22, math.random(11, 15) / 100)
+			pal.btn = hsvRGB(h, 0.2, math.random(16, 21) / 100)
+			pal.ctrl = hsvRGB(h, 0.18, math.random(22, 28) / 100)
+			pal.fill = hsvRGB(h, 0.3, math.random(28, 38) / 100)
+			pal.accent = hsvRGB(h, 0.55 + math.random() * 0.35, 0.7 + math.random() * 0.25)
+			pal.modal = hsvRGB(h, 0.25, math.random(8, 12) / 100)
+			pal.text = hsvRGB(h, 0.05, 0.97)
+			pal.muted = hsvRGB(h, 0.1, 0.78)
+			pal.dim = hsvRGB(h, 0.05, 0.92)
+			pal.divider = hsvRGB(h, 0.22, math.random(22, 30) / 100)
+			pal.veil = { 255, 255, 255 }
+		else
+			pal.bg = hsvRGB(h, 0.12, 0.97)
+			pal.panel = hsvRGB(h, 0.16, 0.91)
+			pal.btn = hsvRGB(h, 0.2, 0.83)
+			pal.ctrl = hsvRGB(h, 0.08, 0.99)
+			pal.fill = hsvRGB(h, 0.35, 0.75)
+			pal.accent = hsvRGB(h, 0.6, 0.72)
+			pal.modal = hsvRGB(h, 0.1, 0.98)
+			pal.text = hsvRGB(h, 0.35, 0.13)
+			pal.muted = hsvRGB(h, 0.25, 0.4)
+			pal.dim = hsvRGB(h, 0.3, 0.22)
+			pal.divider = hsvRGB(h, 0.18, 0.8)
+			pal.veil = hsvRGB(h, 0.4, 0.1)
+		end
+
+		if t2.misc.themecontrast ~= false then
+			pal.onAccent = contrastFor(pal.accent)
+		end
+
+		applyPalette(name, pal)
+	end, 150)
+	ThemeEditor.AddButton("Export Theme", function()
+		local name = _G.theme or "Dark"
+		local pal = AtlasCustom[name] or AtlasThemeToPalette(AtlasThemes[name] or AtlasTheme)
+		local data = {
+			name = name,
+			palette = {}
+		}
+
+		for _, role in ipairs(AT_ROLES) do
+			data.palette[role] = pal[role]
+		end
+
+		setclipboard("AtlasTheme:" .. HttpService:JSONEncode(data))
+		t18.Notify("Theme", "Theme copied to clipboard")
+	end, 150)
+	ThemeEditor.AddTextBox("Import Theme", function(text)
+		local s = string.gsub(tostring(text or ""), "^AtlasTheme:", "")
+		s = string.match(s, "^%s*(.-)%s*$")
+
+		local ok, data = pcall(HttpService.JSONDecode, HttpService, s)
+
+		if not ok or type(data) ~= "table" then
+			t18.Notify("Theme", "Invalid theme data")
+			return
+		end
+
+		local src = type(data.palette) == "table" and data.palette or data
+		local pal = AtlasThemeToPalette(AtlasThemes.Dark)
+		local hasRole = false
+
+		for _, role in ipairs(AT_ROLES) do
+			local c = src[role]
+
+			if type(c) == "table" and tonumber(c[1]) and tonumber(c[2]) and tonumber(c[3]) then
+				pal[role] = { clampCol(c[1]), clampCol(c[2]), clampCol(c[3]) }
+				hasRole = true
+			end
+		end
+
+		if not hasRole then
+			t18.Notify("Theme", "Invalid theme data")
+			return
+		end
+
+		local name = type(data.name) == "string" and data.name or "Imported Theme"
+		name = string.match(name, "^%s*(.-)%s*$") or ""
+		name = string.gsub(name, "[^%w _%-]", "_")
+
+		if #name > 28 then
+			name = string.sub(name, 1, 28)
+		end
+
+		if name == "" then
+			name = "Imported Theme"
+		end
+
+		if AtlasThemes[name] then
+			local baseName = name
+			local i = 2
+
+			while AtlasThemes[name] do
+				name = baseName .. " " .. i
+				i += 1
+			end
+		end
+
+		pal.__base = "Dark"
+		AtlasCustom[name] = pal
+		AtlasThemes[name] = AtlasBuildTheme(name, pal)
+		AtlasSaveCustomThemes()
+		ThemeDropdown.Add(name)
+		t2.misc.theme = name
+		AtlasSetTheme(name)
+		ThemeDropdown.SetValue(name)
+		v38()
+		t18.Notify("Theme", "Imported theme: " .. name)
+	end, nil, nil, {
+		Clear = true,
+		Size = 200
+	})
 
 	ensureEditable = function(forceNew)
 		local current = _G.theme
@@ -129825,9 +130249,11 @@ do
 		end
 
 		local pal = AtlasThemeToPalette(base)
+		pal.__base = current and AtlasThemes[current] and current or "Dark"
 		AtlasCustom[name] = pal
 		AtlasThemes[name] = AtlasBuildTheme(name, pal)
 		AtlasSaveCustomThemes()
+		ThemeDropdown.Add(name)
 		t2.misc.theme = name
 		queueThemeApply(name)
 		t18.Notify("Theme", "Created custom theme: " .. name)
@@ -129838,18 +130264,13 @@ do
 	editRoleColor = function(role, r, g, b, skipSliders)
 		local name, pal = ensureEditable(false)
 
-		pal[role] = {
-			math.clamp(math.floor(tonumber(r) or 0), 0, 255),
-			math.clamp(math.floor(tonumber(g) or 0), 0, 255),
-			math.clamp(math.floor(tonumber(b) or 0), 0, 255)
-		}
+		pal[role] = { clampCol(r), clampCol(g), clampCol(b) }
 
-		AtlasThemes[name] = AtlasBuildTheme(name, pal)
-		AtlasSaveCustomThemes()
-		t2.misc.theme = name
-		ThemeDropdown.SetValue(name)
-		queueThemeApply(name)
-		syncEditor(skipSliders)
+		if role == "accent" and t2.misc.themecontrast ~= false then
+			pal.onAccent = contrastFor(pal.accent)
+		end
+
+		applyPalette(name, pal, skipSliders)
 	end
 
 	syncEditor = function(skipSliders)
@@ -129880,6 +130301,19 @@ do
 	end
 
 	syncEditor()
+
+	local Interface = config.AddFolder("Interface")
+	local scaleValues = { v = math.floor((tonumber(t2.misc.uiscale) or 1) * 100 + 0.5) }
+	local scaleSlider = Interface.AddSlider("UI Scale (%)", function(v)
+		t2.misc.uiscale = v / 100
+
+		if AtlasApplyWindowState then
+			AtlasApplyWindowState()
+		end
+
+		v38()
+	end, 70, 130, scaleValues, "v", { Left = true })
+	scaleSlider.Set(scaleValues.v)
 end
 
 do
@@ -130846,4 +131280,65 @@ Are you sure you want to enable it?]])
 		Multiple = true
 	})
 	v3932.Toggle(true, true)
+end
+
+do
+	local function cycleList()
+		local list = {}
+
+		for _, n in ipairs(AtlasThemeOrder) do
+			table.insert(list, n)
+		end
+
+		local custom = {}
+
+		for n in pairs(AtlasCustom) do
+			table.insert(custom, n)
+		end
+
+		table.sort(custom)
+
+		for _, n in ipairs(custom) do
+			table.insert(list, n)
+		end
+
+		return list
+	end
+
+	t17:Add("hotkeys", UserInputService.InputBegan:Connect(function(input, processed)
+		if processed or input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+
+		if input.KeyCode == Enum.KeyCode.RightShift then
+			if u47 then
+				u47.Visible = not u47.Visible
+			end
+		elseif input.KeyCode == Enum.KeyCode.F2 then
+			local list = cycleList()
+
+			if #list == 0 then
+				return
+			end
+
+			local index = 1
+
+			for i, n in ipairs(list) do
+				if n == _G.theme then
+					index = i
+					break
+				end
+			end
+
+			local nextTheme = list[index % #list + 1]
+
+			if t18 and t18.SetTheme then
+				t18.SetTheme(nextTheme)
+			end
+
+			if t18 and t18.Notify then
+				t18.Notify("Theme", "Theme: " .. nextTheme)
+			end
+		end
+	end))
 end
