@@ -71,6 +71,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Torobox/atlas-bss/mai
 - **Destroy Textures** — сохраняются исходные `Material`/`Reflectance` каждой детали, Decal/Texture/ParticleEmitter прячутся, а не удаляются. Учитываются объекты, появившиеся при включённой оптимизации. `Stations`, `DupedTokens`, `Collectibles`, `Particles`, улей и `PuffshroomSpores` защищены от скрытия.
 - **Anti Lag (основной), Disable 3D Rendering, Hide BSS UI** — перед изменением сохраняются исходные значения (`QualityLevel`, вода, свет, туман, `Enabled`), при выключении возвращаются. Оверлей 3D-рендера корректно работает с масштабом UI и не конфликтует с окном.
 
+## Автопрокачка улья (Toys → Hive)
+
+- **Auto Level Hive** — сам кормит пчёл Treats, пока все пчёлы в улье не достигнут уровня из **Target Bee Level** (2–25). Сначала качает самых низкоуровневых пчёл, ходит к улью и использует `ConstructHiveCellFromEgg`.
+- **Buy Treats With Honey** — если Treats закончились, докупает недостающее в Treat Shop за мёд (проверяет цену через `ItemPackages.GetCost` и покупает столько, на сколько хватает мёда). Если мёда не хватает — выключается с уведомлением.
+- При завершении или нехватке Treats функция сама выключается и пишет уведомление. Не запускается одновременно с другими Auto-функциями улья (Auto Royal Jelly, Auto Mutations, Auto Gifted Basic).
+
 ## Горячие клавиши
 
 - **RightShift** — показать/скрыть окно.

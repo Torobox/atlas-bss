@@ -666,7 +666,10 @@ do
 			amount = 50,
 			stoprjgifted = false,
 			rjbeetypes = false,
-			rjrarity = false
+			rjrarity = false,
+			autolevel = false,
+			leveltarget = 10,
+			levelbuy = false
 		},
 		memorymatch = {
 			blacklist = false,
@@ -126330,7 +126333,8 @@ do
 				"Star Amulet",
 				"Mutations",
 				"Royal Jelly",
-				"Gifted Basic"
+				"Gifted Basic",
+				"Level Hive"
 			}) do
 				if not t16:Get("Auto " .. v1) then
 					continue
@@ -128661,7 +128665,8 @@ do
 				"Moon Amulet",
 				"Star Amulet",
 				"Mutations",
-				"Gifted Basic"
+				"Gifted Basic",
+				"Level Hive"
 			}) do
 				if not t16:Get("Auto " .. v1) then
 					continue
@@ -128704,7 +128709,8 @@ do
 				"Moon Amulet",
 				"Star Amulet",
 				"Mutations",
-				"Royal Jelly"
+				"Royal Jelly",
+				"Level Hive"
 			}) do
 				if not t16:Get("Auto " .. v1) then
 					continue
@@ -128734,7 +128740,8 @@ do
 				"Moon Amulet",
 				"Star Amulet",
 				"Royal Jelly",
-				"Gifted Basic"
+				"Gifted Basic",
+				"Level Hive"
 			}) do
 				if not t16:Get("Auto " .. v1) then
 					continue
@@ -128850,6 +128857,250 @@ do
 			2,
 			6
 		}
+	})
+
+	local function vTreatCost(amount)
+		local package = {
+			Type = "Treat",
+			Amount = amount,
+			Category = "Eggs"
+		}
+		local ok, result = pcall(t9.ItemPackages.GetCost, package, t9:Cache())
+
+		if not ok or type(result) ~= "table" then
+			return nil
+		end
+
+		local entries = result.Amount ~= nil and { result } or result
+		local total = 0
+		local any = false
+
+		for _, entry in ipairs(entries) do
+			if type(entry) == "table" and entry.Category == "Honey" then
+				total += tonumber(entry.Amount) or 0
+				any = true
+			elseif type(entry) == "table" and entry.Category ~= nil then
+				return nil
+			end
+		end
+
+		return any and total or nil
+	end
+
+	local function vAutoLevelHive()
+		local maxLevel = #v23.bond + 1
+		local function stopAutoLevel(message)
+			t18.Notify("Auto Level Hive", message)
+			task.defer(function()
+				if t20["Auto Level Hive"] then
+					t20["Auto Level Hive"].Set(false)
+				end
+			end)
+		end
+
+		while true do
+			if not RunService.Heartbeat:Wait() then
+				break
+			end
+
+			if not t2.hive.autolevel then
+				break
+			end
+
+			local target = math.clamp(tonumber(t2.hive.leveltarget) or 10, 2, maxLevel)
+			local Honeycomb = t9:Cache("Honeycomb")
+			local best
+
+			if type(Honeycomb) == "table" then
+				for col, column in pairs(Honeycomb) do
+					if type(column) == "table" then
+						for row, cell in pairs(column) do
+							if type(cell) == "table" and cell.Type and cell.Lvl then
+								local lvl = tonumber(cell.Lvl) or 0
+
+								if lvl > 0 and lvl < target and (not best or lvl < best.Lvl) then
+									best = {
+										Col = col,
+										Row = row,
+										Lvl = lvl,
+										Bond = tonumber(cell.Bond) or 0,
+										Type = cell.Type
+									}
+								end
+							end
+						end
+					end
+				end
+			end
+
+			if not best then
+				stopAutoLevel("Every bee reached level " .. target)
+
+				return
+			end
+
+			local neededBond = (v23.bond[best.Lvl] or 0) - best.Bond
+
+			if neededBond <= 0 then
+				neededBond = 10
+			end
+
+			local treatsNeeded = math.max(1, math.ceil(neededBond / 10))
+			local invOk, inv = pcall(t14.Fetch, t14)
+			local haveTreats = invOk and type(inv) == "table" and tonumber(inv.Treat) or 0
+
+			if haveTreats <= 0 then
+				if not t2.hive.levelbuy then
+					stopAutoLevel("Out of Treats")
+
+					return
+				end
+
+				local honey = LocalPlayer.CoreStats.Honey.Value
+				local buyAmount = treatsNeeded
+				local fullCost = vTreatCost(buyAmount)
+
+				if not fullCost then
+					stopAutoLevel("Failed to get Treat price")
+
+					return
+				end
+
+				if honey < fullCost then
+					local lo, hi, bestAmount = 1, buyAmount - 1, 0
+
+					while lo <= hi do
+						local mid = math.floor((lo + hi) / 2)
+						local cost = vTreatCost(mid)
+
+						if cost and honey >= cost then
+							bestAmount = mid
+							lo = mid + 1
+						else
+							hi = mid - 1
+						end
+					end
+
+					buyAmount = bestAmount
+				end
+
+				if buyAmount < 1 then
+					stopAutoLevel("Not enough honey for Treats")
+
+					return
+				end
+
+				pcall(function()
+					t9:Event("ItemPackageEvent", "Purchase", {
+						Type = "Treat",
+						Amount = buyAmount,
+						Category = "Eggs"
+					})
+				end)
+				task.wait(0.4)
+				t9:CacheUpdate()
+				t14.time.Treat = nil
+
+				local newInvOk, newInv = pcall(t14.Fetch, t14)
+				local nowTreats = newInvOk and type(newInv) == "table" and tonumber(newInv.Treat) or 0
+
+				if nowTreats <= 0 then
+					stopAutoLevel("Failed to buy Treats (not enough honey?)")
+
+					return
+				end
+
+				t18.Notify("Auto Level Hive", "Bought " .. buyAmount .. " Treats")
+			else
+				local feedAmount = math.min(haveTreats, treatsNeeded)
+				local col = tonumber(string.match(tostring(best.Col), "%d+"))
+				local row = tonumber(string.match(tostring(best.Row), "%d+"))
+
+				if not col or not row then
+					stopAutoLevel("Invalid hive cell")
+
+					return
+				end
+
+				if v40(LocalPlayer.SpawnPos.Value.Position, true) > 9 then
+					v82(LocalPlayer.SpawnPos.Value.Position, "Hive")
+					task.wait(0.5)
+				end
+
+				t7.log("Auto Level Hive: feeding", feedAmount, "Treats to", best.Type, "lvl", best.Lvl)
+
+				local ConstructHiveCellFromEgg, newHoneycomb, newDiscovered, newEggUses = t9:Event("ConstructHiveCellFromEgg", col, row, "Treat", feedAmount, false)
+
+				if not newHoneycomb then
+					t7.warn("Failed to feed Treats")
+					task.wait(0.5)
+
+					if not t2.hive.autolevel then
+						break
+					end
+
+					-- try once more on the next tick
+					if not RunService.Heartbeat:Wait() then
+						break
+					end
+				else
+					t9:CacheSet({
+						"Eggs",
+						"Treat"
+					}, ConstructHiveCellFromEgg)
+					t9:CacheSet("Honeycomb", newHoneycomb)
+					t9:CacheSet("DiscoveredBees", newDiscovered)
+					t9:CacheSet({
+						"Totals",
+						"EggUses"
+					}, newEggUses)
+					task.wait(0.25)
+				end
+			end
+		end
+	end
+
+	t20["Auto Level Hive"] = Hive.AddSwitch("Auto Level Hive", function(p484)
+		if not p484 or t16:Get("Auto Level Hive") then
+			if not p484 and t16:Get("Auto Level Hive") then
+				t16:Cancel("Auto Level Hive")
+				stopMovement()
+				t20["Stop Everything"].Set(false)
+			end
+		else
+			for _, v1 in ipairs({
+				"Moon Amulet",
+				"Star Amulet",
+				"Mutations",
+				"Royal Jelly",
+				"Gifted Basic"
+			}) do
+				if not t16:Get("Auto " .. v1) then
+					continue
+				end
+
+				t18.Notify("Warning", "Auto " .. v1 .. " is still running")
+				task.defer(function()
+					if t20["Auto Level Hive"] then
+						t20["Auto Level Hive"].Set(false)
+					end
+				end)
+
+				return
+			end
+
+			t14.time.Treat = nil
+			t16:Add("Auto Level Hive", vAutoLevelHive)
+			t20["Stop Everything"].Set(true)
+		end
+	end, "hive", "autolevel", {
+		Tooltip = "Automatically feeds Treats to your bees\nuntil every bee reaches the target level"
+	})
+	Hive.AddSlider("Target Bee Level", nil, 2, 25, "hive", "leveltarget", {
+		Left = true
+	})
+	Hive.AddSwitch("Buy Treats With Honey", nil, "hive", "levelbuy", {
+		Tooltip = "Buy missing Treats from the Treat Shop\nwhile leveling (uses honey)"
 	})
 end
 
