@@ -8041,17 +8041,14 @@ do
 						end
 					end
 
-					if not (t2.vars.tweenspeed > 12) or _G.unlocktween == true then
-						if t2.vars.tweenspeed < 1 then
-							t2.vars.tweenspeed = 1
-						end
-					else
-						t2.vars.tweenspeed = 12
-					end
+					local maxTweenSpeed = _G.unlocktween == true and 400 or 120
+					local tweenSpeed = math.clamp(tonumber(t2.vars.tweenspeed) or 6, 1, maxTweenSpeed)
+
+					t2.vars.tweenspeed = tweenSpeed
 
 					stopMovement()
 
-					local maxVelocity = t2.vars.tweenspeed * 10
+					local maxVelocity = tweenSpeed * 10
 					local v980 = v40(p223) / maxVelocity
 					local AlignPosition = Instance.new("AlignPosition")
 
@@ -129450,27 +129447,30 @@ do
 		t2.vars.walkspeed = 90
 	end
 
-	if t2.vars.tweenspeed > 12 and _G.unlocktween ~= true then
-		t2.vars.tweenspeed = 12
+	local maxTweenSpeed = _G.unlocktween == true and 400 or 120
+
+	if t2.vars.tweenspeed > maxTweenSpeed then
+		t2.vars.tweenspeed = maxTweenSpeed
+	elseif t2.vars.tweenspeed < 1 then
+		t2.vars.tweenspeed = 1
 	end
 
-	-- === Anti-Slide Walk Speed ===
-	-- Fixes the character gliding/sliding across the field at high Walk Speed.
-	-- 1) raises friction on the character body so the feet grip the ground,
-	-- 2) kills leftover momentum the moment you release the movement keys,
-	-- 3) snaps velocity to the new direction on sharp turns (no "drifting").
+	-- === Anti Glide ===
+	-- Stops the character from sliding / drifting at high Walk Speed:
+	-- 1) while moving on the ground, horizontal velocity is locked to the
+	--    movement direction at the current WalkSpeed (no leftover momentum),
+	-- 2) the moment the movement keys are released, horizontal momentum is
+	--    cleared instead of letting the character glide.
 	-- Only active in Walk mode and only while the "Anti Glide" switch is on. Tween is untouched.
 	local walkSlideFix = function()
 		t17:Cancel("walkslidefix")
 
-		local lastChar
-		local lastFriction
-		local lastInput
-		local lastMove
+		local lastMove = 0
+		local wasControlled = false
 
 		t17:Add("walkslidefix", RunService.PreSimulation:Connect(function()
 			if not t2 or not t2.vars or t2.vars.movement ~= "Walk" or t2.vars.antiglide == false then
-				lastInput = nil
+				wasControlled = false
 
 				return
 			end
@@ -129478,6 +129478,8 @@ do
 			local char = LocalPlayer.Character
 
 			if not char then
+				wasControlled = false
+
 				return
 			end
 
@@ -129485,32 +129487,16 @@ do
 			local hrp = char:FindFirstChild("HumanoidRootPart")
 
 			if not hum or not hrp or hum.Health <= 0 then
+				wasControlled = false
+
 				return
-			end
-
-			-- (re)apply high friction to the body (also covers morphs / respawns)
-			if char ~= lastChar or not lastFriction or os.clock() - lastFriction > 1 then
-				lastChar = char
-				lastFriction = os.clock()
-
-				for _, name in ipairs({ "HumanoidRootPart", "Torso", "UpperTorso", "LowerTorso" }) do
-					local part = char:FindFirstChild(name)
-
-					if part and part:IsA("BasePart") then
-						pcall(function()
-							local density = part.CustomPhysicalProperties and part.CustomPhysicalProperties.Density or 0.7
-
-							part.CustomPhysicalProperties = PhysicalProperties.new(density, 2, 0, 100, 0)
-						end)
-					end
-				end
 			end
 
 			-- don't touch anything while tweening, gliding, seated, dead, etc.
 			local state = hum:GetState()
 
 			if char:FindFirstChild("Glider") or hum.SeatPart or hum.FloorMaterial == Enum.Material.Air or state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand or state == Enum.HumanoidStateType.Dead then
-				lastInput = nil
+				wasControlled = false
 
 				return
 			end
@@ -129519,35 +129505,36 @@ do
 			local horiz = Vector3.new(vel.X, 0, vel.Z)
 			local md = hum.MoveDirection
 			local moveH = Vector3.new(md.X, 0, md.Z)
+			local walkSpeed = math.max(hum.WalkSpeed, 0)
 
-			if moveH.Magnitude < 0.05 then
-				-- input released: stop the "ice rink" glide instead of waiting for physics
-				lastInput = nil
-
-				-- only if the player has just stopped walking by themselves, and not a
-				-- big external impulse (mob knockback, boosters, pads, etc.)
-				if lastMove and os.clock() - lastMove < 0.25 and horiz.Magnitude < hum.WalkSpeed * 1.5 + 20 then
-					if horiz.Magnitude > 0.3 then
-						hrp.AssemblyLinearVelocity = Vector3.new(horiz.X * 0.2, vel.Y, horiz.Z * 0.2)
-					else
-						hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
-					end
-				end
+			-- external impulse (cannon, pads, knockback, etc.) - leave physics alone
+			if horiz.Magnitude > walkSpeed * 1.5 + 20 then
+				wasControlled = false
+				lastMove = 0
 
 				return
 			end
 
-			moveH = moveH.Unit
-			lastMove = os.clock()
+			if moveH.Magnitude < 0.05 then
+				-- input released: stop the "ice rink" glide instead of waiting for physics
+				if wasControlled and os.clock() - lastMove < 0.25 then
+					hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+				end
 
-			-- sharp turn: re-aim the existing momentum instead of letting it drift
-			if lastInput and lastInput:Dot(moveH) < 0.8 and horiz.Magnitude > 1 then
-				local speed = math.min(horiz.Magnitude, math.max(hum.WalkSpeed, 16))
+				wasControlled = false
 
-				hrp.AssemblyLinearVelocity = Vector3.new(moveH.X * speed, vel.Y, moveH.Z * speed)
+				return
 			end
 
-			lastInput = moveH
+			-- while moving on the ground keep the velocity aimed exactly where the
+			-- player is going, so turns are instant and there is nothing to drift
+			local dir = moveH.Unit
+			local targetSpeed = walkSpeed * math.min(moveH.Magnitude, 1)
+
+			hrp.AssemblyLinearVelocity = Vector3.new(dir.X * targetSpeed, vel.Y, dir.Z * targetSpeed)
+
+			lastMove = os.clock()
+			wasControlled = true
 		end))
 	end
 
@@ -129579,13 +129566,8 @@ do
 					end
 				end
 			end)
-
-			if walkSlideFix and t2.vars.antiglide ~= false then
-				walkSlideFix()
-			end
 		else
 			t16:Cancel("walkspeed")
-			t17:Cancel("walkslidefix")
 		end
 	end, "vars", "walkspeedenabled")
 
