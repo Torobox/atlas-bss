@@ -140,6 +140,8 @@ local AtlasSaveWindowState
 local AtlasScale = 1
 local AtlasEditPending
 local AtlasEditScheduled
+local AtlasALWorldRestoreAll
+local AtlasALTexturesRestoreAll
 local AtlasThemeOrder = { "Dark", "Light", "Midnight", "Ocean", "Amethyst", "Emerald", "Crimson", "Sand" }
 
 local function AT(name, ...)
@@ -126209,6 +126211,15 @@ ScreenGui.Destroying:Connect(function()
 
 	stopMovement()
 	t17:CancelAll()
+
+	if AtlasALWorldRestoreAll then
+		pcall(AtlasALWorldRestoreAll)
+	end
+
+	if AtlasALTexturesRestoreAll then
+		pcall(AtlasALTexturesRestoreAll)
+	end
+
 	t16:CancelAll()
 
 	for k in pairs(t24.list) do
@@ -130322,6 +130333,496 @@ do
 	local v3931 = debug_.AddFolder("Anti Lag", true)
 	local v3932 = debug_.AddFolder("Detected Features")
 
+	-- ===== [ALW] Reversible Anti-Lag world-object storage =====
+	-- Keeps server instances alive client-side in a parentless Folder so every
+	-- world-object anti-lag switch can be turned back OFF without rejoining.
+	local ALW = {
+		storage = nil,
+		buckets = {}
+	}
+
+	local function alwStorage()
+		if not ALW.storage then
+			local folder = Instance.new("Folder")
+			folder.Name = "AtlasAntiLagHidden"
+			ALW.storage = folder
+		end
+
+		return ALW.storage
+	end
+
+	local function alwBucket(name)
+		local b = ALW.buckets[name]
+
+		if not b then
+			b = {
+				entries = {},
+				byInst = {},
+				active = false
+			}
+			ALW.buckets[name] = b
+		end
+
+		return b
+	end
+
+	local function alwParentAlive(parent)
+		if not parent then
+			return false
+		end
+
+		if parent == workspace then
+			return true
+		end
+
+		local ok, alive = pcall(function()
+			return parent.Parent ~= nil and parent:IsDescendantOf(workspace)
+		end)
+
+		return ok and alive
+	end
+
+	local function alwPathFromWorkspace(inst)
+		local path = {}
+
+		while inst and inst ~= workspace do
+			table.insert(path, 1, inst.Name)
+			inst = inst.Parent
+		end
+
+		if inst ~= workspace then
+			return nil
+		end
+
+		return path
+	end
+
+	local function alwResolvePath(path)
+		if not path then
+			return nil
+		end
+
+		local node = workspace
+
+		for _, name in ipairs(path) do
+			node = node:FindFirstChild(name)
+
+			if not node then
+				return nil
+			end
+		end
+
+		return node
+	end
+
+	local function alwHide(bucketName, inst, originalParent, meta)
+		if not inst or inst == workspace then
+			return false
+		end
+
+		local b = alwBucket(bucketName)
+
+		if b.byInst[inst] then
+			return false
+		end
+
+		local storage = alwStorage()
+
+		if inst.Parent == storage then
+			return false
+		end
+
+		local parent = originalParent or inst.Parent
+
+		if not alwParentAlive(parent) then
+			return false
+		end
+
+		local path = alwPathFromWorkspace(parent)
+		local ok = pcall(function()
+			inst.Parent = storage
+		end)
+
+		if not ok or inst.Parent ~= storage then
+			return false
+		end
+
+		b.entries[#b.entries + 1] = {
+			inst = inst,
+			parent = parent,
+			path = path,
+			meta = meta
+		}
+		b.byInst[inst] = true
+
+		return true
+	end
+
+	local function alwRestoreBucket(bucketName)
+		local b = ALW.buckets[bucketName]
+
+		if not b then
+			return
+		end
+
+		local storage = ALW.storage
+		local keep = {}
+
+		if storage then
+			for _, entry in ipairs(b.entries) do
+				local inst = entry.inst
+				local done = false
+
+				if inst and inst.Parent == storage then
+					local target = entry.parent
+
+					if not alwParentAlive(target) then
+						target = alwResolvePath(entry.path)
+					end
+
+					if target and alwParentAlive(target) then
+						local ok = pcall(function()
+							inst.Parent = target
+						end)
+						done = ok and inst.Parent == target
+					end
+				else
+					-- Destroyed by the game or already moved/restored elsewhere.
+					done = true
+				end
+
+				if not done then
+					keep[#keep + 1] = entry
+				end
+			end
+		end
+
+		b.entries = keep
+		b.byInst = {}
+
+		for _, entry in ipairs(keep) do
+			b.byInst[entry.inst] = true
+		end
+	end
+
+	-- ---------- Hide Other Players ----------
+	local alwPlayers = alwBucket("players")
+	alwPlayers.charKeys = {}
+
+	local function alwRestorePlayerChars()
+		local storage = ALW.storage
+		local keep = {}
+
+		if storage then
+			for _, entry in ipairs(alwPlayers.entries) do
+				local inst = entry.inst
+				local player = entry.meta and entry.meta.player
+				local done = false
+
+				if inst and inst.Parent == storage then
+					local playerAlive = false
+
+					if player then
+						local ok, alive = pcall(function()
+							return player.Parent ~= nil and player.Character == inst
+						end)
+						playerAlive = ok and alive
+					end
+
+					if playerAlive then
+						local target = entry.parent
+
+						if not alwParentAlive(target) then
+							target = workspace
+						end
+
+						local ok = pcall(function()
+							inst.Parent = target
+						end)
+						done = ok and inst.Parent == target
+					else
+						-- Player left, died, or has a newer character. Never show a stale body.
+						done = true
+					end
+				else
+					done = true
+				end
+
+				if not done then
+					keep[#keep + 1] = entry
+				end
+			end
+		end
+
+		alwPlayers.entries = keep
+		alwPlayers.byInst = {}
+
+		for _, entry in ipairs(keep) do
+			alwPlayers.byInst[entry.inst] = true
+		end
+	end
+
+	local function alwHideCharacter(player, character)
+		if not alwPlayers.active or not player or player == LocalPlayer or not character then
+			return
+		end
+
+		if character.Parent == nil then
+			-- CharacterAdded can fire a beat before the model is parented to Workspace.
+			RunService.Heartbeat:Wait()
+
+			if not alwPlayers.active then
+				return
+			end
+		end
+
+		local ok, current = pcall(function()
+			return player.Parent ~= nil and player.Character == character
+		end)
+
+		if not ok or not current then
+			return
+		end
+
+		if not character.Parent then
+			return
+		end
+
+		alwHide("players", character, character.Parent, {
+			player = player
+		})
+	end
+
+	local function alwHookPlayer(player)
+		if not alwPlayers.active or not player or player == LocalPlayer then
+			return
+		end
+
+		local key = "antilagplayers_char_" .. tostring(player.UserId)
+		t17:Cancel(key)
+		alwPlayers.charKeys[key] = true
+		t17:Add(key, player.CharacterAdded:Connect(function(character)
+			alwHideCharacter(player, character)
+		end))
+
+		if player.Character then
+			alwHideCharacter(player, player.Character)
+		end
+	end
+
+	-- ---------- Destroy Decorations (graph links + platform CanCollide) ----------
+	local alwDecor = alwBucket("decor")
+	local alwDecorPlatforms = nil
+	local alwDecorLinks = nil
+
+	local function alwRestoreDecor()
+		alwDecor.active = false
+
+		if alwDecorPlatforms then
+			for _, item in ipairs(alwDecorPlatforms) do
+				if item.part then
+					local ok, parent = pcall(function()
+						return item.part.Parent
+					end)
+
+					if ok and parent ~= nil then
+						pcall(function()
+							item.part.CanCollide = item.canCollide
+						end)
+					end
+				end
+			end
+
+			alwDecorPlatforms = nil
+		end
+
+		if alwDecorLinks then
+			if u74 and u75 then
+				for _, item in ipairs(alwDecorLinks) do
+					if item.vec ~= nil then
+						u74[item.id] = item.vec
+					end
+
+					if item.adj ~= nil then
+						u75[item.id] = item.adj
+					end
+				end
+
+				for _, item in ipairs(alwDecorLinks) do
+					for _, edge in ipairs(item.edges) do
+						local adj = u75[edge.node]
+
+						if adj then
+							adj[item.id] = edge.value
+						end
+					end
+				end
+			end
+
+			alwDecorLinks = nil
+		end
+
+		alwRestoreBucket("decor")
+	end
+
+	-- ---------- Hide Bees ----------
+	local alwBees = alwBucket("bees")
+
+	local function alwRestoreBees()
+		alwBees.active = false
+		t17:Cancel("bees")
+		alwRestoreBucket("bees")
+	end
+
+	-- ---------- Hide Flowers ----------
+	local alwFlowers = alwBucket("flowers")
+
+	local function alwRestoreFlowers()
+		alwFlowers.active = false
+		alwRestoreBucket("flowers")
+
+		if v65 and t2 and ((t2.autofarm and t2.autofarm.farmleaves) or (t2.autoquest and t2.autoquest.ants)) then
+			t17:Cancel("flowers")
+			t17:Cancel("flowers2")
+			v65(true)
+		end
+	end
+
+	-- ---------- Destroy Balloons ----------
+	local alwBalloons = alwBucket("balloons")
+
+	local function alwRestoreBalloons()
+		alwBalloons.active = false
+		alwRestoreBucket("balloons")
+		t17:Cancel("balloons")
+		t17:Cancel("balloons2")
+
+		if t22 then
+			t22.balloons = {}
+		end
+
+		local wanted = t22 and t2 and ((t2.autofarm and t2.autofarm.farmballoons2) or (t2.face and (t2.face.balloons or t2.face.gballoons)))
+		local balloons = workspace:FindFirstChild("Balloons")
+
+		if wanted and v59 and balloons and balloons:FindFirstChild("FieldBalloons") then
+			v59(true)
+		end
+	end
+
+	-- Called from ScreenGui.Destroying after t17:CancelAll() and before t22/u74/u75 are nulled.
+	AtlasALWorldRestoreAll = function()
+		alwPlayers.active = false
+		t17:Cancel("antilagplayers")
+		t17:Cancel("antilagplayers_removing")
+
+		for key in pairs(alwPlayers.charKeys) do
+			t17:Cancel(key)
+		end
+
+		alwPlayers.charKeys = {}
+		alwRestorePlayerChars()
+		alwRestoreBees()
+		alwBucket("flowers").active = false
+		alwRestoreBucket("flowers")
+		alwBucket("balloons").active = false
+		alwRestoreBucket("balloons")
+		alwRestoreDecor()
+
+		if ALW.storage then
+			ALW.storage:Destroy()
+			ALW.storage = nil
+		end
+
+		AtlasALWorldRestoreAll = nil
+	end
+
+	local function atlasRestoreHook(fn)
+		if not fn then
+			return
+		end
+
+		if isfunctionhooked and restorefunction and isfunctionhooked(fn) then
+			restorefunction(fn)
+		end
+
+		if t24 and t24.list then
+			t24.list[fn] = nil
+		end
+	end
+
+	local function atlasClearChildren(container)
+		if not container then
+			return
+		end
+
+		for _, child in ipairs(container:GetChildren()) do
+			child:Destroy()
+		end
+	end
+
+	local function atlasEnsureLocalFXHook()
+		local ok, err = pcall(function()
+			local x = require(ReplicatedStorage.LocalFX).ClientRun
+
+			if not isfunctionhooked(x) then
+				local F
+
+				F = hookfunction(x, function(...)
+					local c = { ... }
+					local M, z = c[1], c[2]
+
+					if not M or not z or not t22 or t24:LocalFX(M, z) then
+						return F(...)
+					end
+				end)
+				t24.list[x] = true
+			end
+
+			t4.precise = true
+		end)
+
+		return ok, err
+	end
+
+	local function atlasReleaseLocalFXHook()
+		if not isfunctionhooked or not restorefunction then
+			return true
+		end
+
+		if t2.antilag.particles or t2.antilag.precise or t2.autofarm.trackprecise or t2.rbc.trackmobs then
+			return true
+		end
+
+		return pcall(function()
+			local x = require(ReplicatedStorage.LocalFX).ClientRun
+
+			if isfunctionhooked(x) then
+				restorefunction(x)
+				t24.list[x] = nil
+			end
+
+			if t22 then
+				t22.precise2 = {}
+				t22.precisegroup = {}
+			end
+
+			t4.precise = nil
+		end)
+	end
+	local antiLagSwitches = {}
+	local antiLagState = {}
+
+	local function alSwitch(name, callback, key, opts)
+		local sw = v3931.AddSwitch(name, function(u)
+			antiLagState[key] = u
+
+			return callback(u)
+		end, "antilag", key, opts)
+		antiLagSwitches[key] = sw
+
+		return sw
+	end
+
 	Debug.AddSwitch("Anonymous Mode", function(p471)
 		if not t4.hive then
 			return
@@ -130403,52 +130904,89 @@ Are you sure you want to enable it?]])
 		Tooltip = "You need to have atlas in your\nautoexec folder"
 	})
 	Debug.Toggle(true)
-	v3931.AddSwitch("Hide Tokens", function(u)
+	alSwitch("Hide Tokens", function(u)
 		if u then
-			local u, s = pcall(function()
+			local ok, err = pcall(function()
 				local O = require(ReplicatedStorage.CollectiblesAnimator)
 
 				if not isfunctionhooked(O.Spawn) then
-					local N
+					local installed = {}
+					local hookOk, hookErr = pcall(function()
+						local N
 
-					N = hookfunction(O.Spawn, function(...)
-						if not ... or not t22 then
-							return N(...)
-						else
-							t24.TokenSpawn(...)
+						N = hookfunction(O.Spawn, function(...)
+							if not ... or not t22 then
+								return N(...)
+							else
+								t24.TokenSpawn(...)
+							end
+						end)
+						table.insert(installed, O.Spawn)
+
+						for _, fn in ipairs({ O.AnimateCollect, O.Destroy, O.Update }) do
+							hookfunction(fn, function()
+							end)
+							table.insert(installed, fn)
 						end
 					end)
-					hookfunction(O.AnimateCollect, function()
-					end)
-					hookfunction(O.Destroy, function()
-					end)
-					hookfunction(O.Update, function()
-					end)
-					t24.list[O.AnimateCollect] = true
-					t24.list[O.Destroy] = true
-					t24.list[O.Update] = true
-					t24.list[O.Spawn] = true
 
-					local N = workspace:FindFirstChild("Collectibles")
+					if not hookOk then
+						for _, fn in ipairs(installed) do
+							pcall(atlasRestoreHook, fn)
+						end
 
-					if N then
-						N:Destroy()
-						t22.tokenlink = {}
-						t22.tokens = {}
+						error(hookErr, 0)
+					end
+
+					for _, fn in ipairs(installed) do
+						t24.list[fn] = true
 					end
 				end
+
+				atlasClearChildren(workspace:FindFirstChild("Collectibles"))
+				t22.tokenlink = {}
+				t22.tokens = {}
 			end)
 
-			if not u then
-				t18.Notify("Hide Tokens", "Failed to hook function:\n" .. tostring(s))
+			if not ok then
+				t18.Notify("Hide Tokens", "Failed to hook function:\n" .. tostring(err))
+			end
+		else
+			local restored = false
+			local ok, err = pcall(function()
+				local O = require(ReplicatedStorage.CollectiblesAnimator)
+				local hooked = isfunctionhooked and (isfunctionhooked(O.Spawn) or isfunctionhooked(O.AnimateCollect) or isfunctionhooked(O.Destroy) or isfunctionhooked(O.Update))
+
+				if not hooked then
+					return
+				end
+
+				atlasRestoreHook(O.Spawn)
+				atlasRestoreHook(O.AnimateCollect)
+				atlasRestoreHook(O.Destroy)
+				atlasRestoreHook(O.Update)
+
+				if t22 then
+					t22.tokenlink = {}
+					t22.tokens = {}
+				end
+
+				restored = true
+			end)
+
+			if not ok then
+				t18.Notify("Hide Tokens", "Failed to restore functions:\n" .. tostring(err))
+			elseif restored then
+				t18.Notify("Hide Tokens", "Restored. Tokens and links hidden earlier will reappear as they respawn or after rejoining.")
 			end
 		end
-	end, "antilag", "tokens", {
+	end, "tokens", {
 		Hook = true
 	})
-	v3931.AddSwitch("Hide Particles", function(u)
+
+	alSwitch("Hide Particles", function(u)
 		if u then
-			local u, s = pcall(function()
+			local ok, err = pcall(function()
 				local x = require(ReplicatedStorage.LocalAmulets).CreatePlayerAmulets
 
 				if not isfunctionhooked(x) then
@@ -130456,606 +130994,1257 @@ Are you sure you want to enable it?]])
 					end)
 					t24.list[x] = true
 				end
+			end)
 
-				local x = require(ReplicatedStorage.LocalFX).ClientRun
+			if not ok then
+				t18.Notify("Hide Particles", "Failed to hook function:\n" .. tostring(err))
+				return
+			end
 
-				if not isfunctionhooked(x) then
-					local F
+			local fxOk, fxErr = atlasEnsureLocalFXHook()
 
-					F = hookfunction(x, function(...)
-						local c = { ... }
-						local M, z = c[1], c[2]
+			if not fxOk then
+				pcall(function()
+					local x = require(ReplicatedStorage.LocalAmulets).CreatePlayerAmulets
+					atlasRestoreHook(x)
+				end)
+				t18.Notify("Hide Particles", "Failed to hook function:\n" .. tostring(fxErr))
+			end
+		else
+			local ok, err = pcall(function()
+				local x = require(ReplicatedStorage.LocalAmulets).CreatePlayerAmulets
 
-						if not M or not z or not t22 or t24:LocalFX(M, z) then
-							return F(...)
-						end
-					end)
-					t24.list[x] = true
-					t4.precise = true
+				if isfunctionhooked and isfunctionhooked(x) then
+					atlasRestoreHook(x)
 				end
 			end)
 
-			if not u then
-				t18.Notify("Hide Particles", "Failed to hook function:\n" .. tostring(s))
+			local fxOk, fxErr = atlasReleaseLocalFXHook()
+
+			if not ok then
+				t18.Notify("Hide Particles", "Failed to restore functions:\n" .. tostring(err))
+			elseif not fxOk then
+				t18.Notify("Hide Particles", "Failed to restore functions:\n" .. tostring(fxErr))
 			end
 		end
-	end, "antilag", "particles", {
+	end, "particles", {
 		Hook = true
 	})
-	v3931.AddSwitch("Hide Precise Targets", function(u)
+
+	alSwitch("Hide Precise Targets", function(u)
 		if u then
-			local u, s = pcall(function()
-				local x = require(ReplicatedStorage.LocalFX).ClientRun
+			local ok, err = atlasEnsureLocalFXHook()
 
-				if not isfunctionhooked(x) then
-					local N
+			if not ok then
+				t18.Notify("Hide Precise Targets", "Failed to hook function:\n" .. tostring(err))
+			end
+		else
+			local ok, err = atlasReleaseLocalFXHook()
 
-					N = hookfunction(x, function(...)
-						local Q = { ... }
-						local F, M = Q[1], Q[2]
-
-						if not F or not M or not t22 or t24:LocalFX(F, M) then
-							return N(...)
-						end
-					end)
-					t24.list[x] = true
-					t4.precise = true
-				end
-			end)
-
-			if not u then
-				t18.Notify("Hide Precise Targets", "Failed to hook function:\n" .. tostring(s))
+			if not ok then
+				t18.Notify("Hide Precise Targets", "Failed to restore functions:\n" .. tostring(err))
 			end
 		end
-	end, "antilag", "precise", {
+	end, "precise", {
 		Hook = true
 	})
-	v3931.AddSwitch("Hide Duped Tokens", function(u)
+
+	alSwitch("Hide Duped Tokens", function(u)
 		if u then
-			local u, s = pcall(function()
+			local ok, err = pcall(function()
 				local F = require(ReplicatedStorage.DupedTokensAnimator)
 
 				if not isfunctionhooked(F.Spawn) then
-					local Q
+					local installed = {}
+					local hookOk, hookErr = pcall(function()
+						local Q
 
-					Q = hookfunction(F.Spawn, function(E)
-						if not E or not t22 then
-							return Q(E)
-						else
-							t24:DupedTokenSpawn(E)
-						end
+						Q = hookfunction(F.Spawn, function(E)
+							if not E or not t22 then
+								return Q(E)
+							else
+								t24:DupedTokenSpawn(E)
+							end
+						end)
+						table.insert(installed, F.Spawn)
+
+						local Q
+
+						Q = hookfunction(F.Destroy, function(E, c)
+							if not E or not t22 then
+								return Q(E, c)
+							else
+								t24.DupedTokenDestroy(E)
+							end
+						end)
+						table.insert(installed, F.Destroy)
+
+						local Q
+
+						Q = hookfunction(F.Charge, function(E)
+							if not E or not t22 then
+								return Q(E)
+							else
+								t24.DupedTokenCharge(E)
+							end
+						end)
+						table.insert(installed, F.Charge)
+
+						local Q
+
+						Q = hookfunction(F.Uncharge, function(E)
+							if not E or not t22 then
+								return Q(E)
+							else
+								t24.DupedTokenUncharge(E)
+							end
+						end)
+						table.insert(installed, F.Uncharge)
 					end)
-					t24.list[F.Spawn] = true
 
-					local Q
-
-					Q = hookfunction(F.Destroy, function(E, c)
-						if not E or not t22 then
-							return Q(E, c)
-						else
-							t24.DupedTokenDestroy(E)
+					if not hookOk then
+						for _, fn in ipairs(installed) do
+							pcall(atlasRestoreHook, fn)
 						end
-					end)
-					t24.list[F.Destroy] = true
 
-					local Q
+						error(hookErr, 0)
+					end
 
-					Q = hookfunction(F.Charge, function(E)
-						if not E or not t22 then
-							return Q(E)
-						else
-							t24.DupedTokenCharge(E)
-						end
-					end)
-					t24.list[F.Charge] = true
-
-					local Q
-
-					Q = hookfunction(F.Uncharge, function(E)
-						if not E or not t22 then
-							return Q(E)
-						else
-							t24.DupedTokenUncharge(E)
-						end
-					end)
-					t24.list[F.Uncharge] = true
-
-					local Q = workspace.Camera:FindFirstChild("DupedTokens")
-
-					if Q then
-						Q:Destroy()
-						t22.dupedbear = {}
-						t22.dupedsmiley = {}
-						t22.dupedtokens = {}
+					for _, fn in ipairs(installed) do
+						t24.list[fn] = true
 					end
 				end
+
+				atlasClearChildren(workspace.Camera:FindFirstChild("DupedTokens"))
+				t22.dupedbear = {}
+				t22.dupedsmiley = {}
+				t22.dupedtokens = {}
 			end)
 
-			if not u then
-				t18.Notify("Hide Duped Tokens", "Failed to hook function:\n" .. tostring(s))
+			if not ok then
+				t18.Notify("Hide Duped Tokens", "Failed to hook function:\n" .. tostring(err))
+			end
+		else
+			local restored = false
+			local ok, err = pcall(function()
+				local F = require(ReplicatedStorage.DupedTokensAnimator)
+				local hooked = isfunctionhooked and (isfunctionhooked(F.Spawn) or isfunctionhooked(F.Destroy) or isfunctionhooked(F.Charge) or isfunctionhooked(F.Uncharge))
+
+				if not hooked then
+					return
+				end
+
+				atlasRestoreHook(F.Spawn)
+				atlasRestoreHook(F.Destroy)
+				atlasRestoreHook(F.Charge)
+				atlasRestoreHook(F.Uncharge)
+
+				if t22 then
+					t22.dupedbear = {}
+					t22.dupedsmiley = {}
+					t22.dupedtokens = {}
+				end
+
+				restored = true
+			end)
+
+			if not ok then
+				t18.Notify("Hide Duped Tokens", "Failed to restore functions:\n" .. tostring(err))
+			elseif restored then
+				t18.Notify("Hide Duped Tokens", "Restored. Duped tokens hidden earlier will reappear as they respawn or after rejoining.")
 			end
 		end
-	end, "antilag", "dupedtokens", {
+	end, "dupedtokens", {
 		Hook = true
 	})
-	v3931.AddSwitch("Hide Marks", function(u)
+
+	alSwitch("Hide Marks", function(u)
 		if u then
-			local u, s = pcall(function()
+			local ok, err = pcall(function()
 				local N = require(ReplicatedStorage.ClientScripts.Listeners.StationsListener).Actions
 
 				if not isfunctionhooked(N.Spawn) then
-					local c
+					local installed = {}
+					local hookOk, hookErr = pcall(function()
+						local c
 
-					c = hookfunction(N.Spawn, function(x)
-						if t22 then
-							t24.StationSpawn(x)
-						else
-							return c(x)
-						end
+						c = hookfunction(N.Spawn, function(x)
+							if t22 then
+								t24.StationSpawn(x)
+							else
+								return c(x)
+							end
+						end)
+						table.insert(installed, N.Spawn)
+
+						local c
+
+						c = hookfunction(N.AnimDestroy, function(x)
+							if t22 then
+								t22.precisemark[x.Id] = nil
+								t22.marks[x.Id] = nil
+							else
+								return c(x)
+							end
+						end)
+						table.insert(installed, N.AnimDestroy)
 					end)
 
-					local c
-
-					c = hookfunction(N.AnimDestroy, function(x)
-						if t22 then
-							t22.precisemark[x.Id] = nil
-							t22.marks[x.Id] = nil
-						else
-							return c(x)
+					if not hookOk then
+						for _, fn in ipairs(installed) do
+							pcall(atlasRestoreHook, fn)
 						end
-					end)
-					t24.list[N.AnimDestroy] = true
-					t24.list[N.Spawn] = true
 
-					local N = workspace:FindFirstChild("Stations")
+						error(hookErr, 0)
+					end
 
-					if N then
-						N:Destroy()
-						t22.precisemark = {}
-						t22.marks = {}
+					for _, fn in ipairs(installed) do
+						t24.list[fn] = true
 					end
 				end
+
+				atlasClearChildren(workspace:FindFirstChild("Stations"))
+				t22.precisemark = {}
+				t22.marks = {}
 			end)
 
-			if not u then
-				t18.Notify("Hide Marks", "Failed to hook function:\n" .. tostring(s))
+			if not ok then
+				t18.Notify("Hide Marks", "Failed to hook function:\n" .. tostring(err))
+			end
+		else
+			local restored = false
+			local ok, err = pcall(function()
+				local N = require(ReplicatedStorage.ClientScripts.Listeners.StationsListener).Actions
+				local hooked = isfunctionhooked and (isfunctionhooked(N.Spawn) or isfunctionhooked(N.AnimDestroy))
+
+				if not hooked then
+					return
+				end
+
+				atlasRestoreHook(N.Spawn)
+				atlasRestoreHook(N.AnimDestroy)
+
+				if t22 then
+					t22.precisemark = {}
+
+					for k in pairs(t22.marks) do
+						if typeof(k) ~= "Instance" then
+							t22.marks[k] = nil
+						end
+					end
+				end
+
+				restored = true
+			end)
+
+			if not ok then
+				t18.Notify("Hide Marks", "Failed to restore functions:\n" .. tostring(err))
+			elseif restored then
+				t18.Notify("Hide Marks", "Restored. Marks hidden earlier will reappear as they respawn or after rejoining.")
 			end
 		end
-	end, "antilag", "stations", {
+	end, "stations", {
 		Hook = true
 	})
-	v3931.AddSwitch("Hide Bees", function(u)
-		if u and not t17:Get("bees") then
-			for u, u in ipairs(workspace.Bees:GetChildren()) do
-				u:Destroy()
+
+	alSwitch("Hide Bees", function(u)
+		if u then
+			if alwBees.active then
+				return
 			end
 
-			t17:Add("bees", workspace.Bees.ChildAdded:Connect(function(u)
+			local bees = workspace:FindFirstChild("Bees")
+
+			if not bees then
+				return
+			end
+
+			alwBees.active = true
+
+			for _, child in ipairs(bees:GetChildren()) do
+				alwHide("bees", child, bees)
+			end
+
+			t17:Cancel("bees")
+			t17:Add("bees", bees.ChildAdded:Connect(function(child)
 				RunService.Heartbeat:Wait()
-				u:Destroy()
+
+				if not alwBees.active then
+					return
+				end
+
+				if child.Parent ~= bees then
+					return
+				end
+
+				alwHide("bees", child, bees)
 			end))
-		end
-	end, "antilag", "bees")
-	v3931.AddSwitch("Hide Flowers", function(u)
-		if u then
-			local u = workspace:FindFirstChild("Flowers")
-
-			if u then
-				u:Destroy()
-			end
-		end
-	end, "antilag", "flowers")
-	v3931.AddSwitch("Destroy Balloons", function(u)
-		if u then
-			local u = workspace.Balloons:FindFirstChild("FieldBalloons")
-
-			if u then
-				u:Destroy()
-			end
-
-			t22.balloons = {}
-		end
-	end, "antilag", "balloons")
-
-	local v3986 = v3931.AddSwitch("Destroy Textures", function(u)
-		if not u then
-			t2.antilag.textures = u
-			v38()
 		else
-			local O = workspace.Toys["Sticker Printer"].StickerPrinterModel
-			local x = workspace.Toys["Sticker Stack"].StackModel
-			local M = workspace:FindFirstChild("Collectibles")
-			local z = workspace.Particles
-
-			for s, s in ipairs(workspace:GetDescendants()) do
-				local F = s.ClassName
-
-				if F == "BasePart" or F == "Part" or F == "WedgePart" or F == "TrussPart" or F == "UnionOperation" or F == "SpawnLocation" then
-					if s.CollisionGroup == "BoostBallBarrier" then
-						s:Destroy()
-					else
-						s.Material = Enum.Material.Plastic
-						s.Reflectance = 0
-					end
-				elseif (F == "Decal" or F == "Texture") and s.Texture ~= "rbxassetid://3581259086" and not s:IsDescendantOf(O) and not s:IsDescendantOf(x) and (not t4.hive or not s:IsDescendantOf(t4.hive)) and (not M or not s:IsDescendantOf(M)) and not s:IsDescendantOf(z) then
-					s:Destroy()
-				elseif F == "ParticleEmitter" and s.Name ~= "PuffshroomSpores" and not s:IsDescendantOf(z) then
-					s:Destroy()
-				end
-			end
-
-			t2.antilag.textures = u
-			v38()
+			alwRestoreBees()
 		end
-	end)
+	end, "bees")
 
-	v3931.AddSwitch("Destroy Decorations", function(u)
+	alSwitch("Hide Flowers", function(u)
 		if u then
-			local u = workspace:FindFirstChild("Amulets")
-
-			if u then
-				u:Destroy()
+			if alwFlowers.active then
+				return
 			end
 
-			local u = workspace:FindFirstChild("Shell Amulets")
+			local flowers = workspace:FindFirstChild("Flowers")
 
-			if u then
-				u:Destroy()
+			if not flowers then
+				return
 			end
 
-			local u = workspace:FindFirstChild("Stickbug Amulets")
+			alwFlowers.active = true
+			alwHide("flowers", flowers, workspace)
+		else
+			alwRestoreFlowers()
+		end
+	end, "flowers")
 
-			if u then
-				u:Destroy()
+	alSwitch("Destroy Balloons", function(u)
+		if u then
+			if alwBalloons.active then
+				return
 			end
 
-			local u = workspace:FindFirstChild("BallArrowFolder")
+			local balloons = workspace:FindFirstChild("Balloons")
 
-			if u then
-				u:Destroy()
+			if not balloons then
+				return
 			end
 
-			local u = workspace:FindFirstChild("BoostBalls")
+			alwBalloons.active = true
 
-			if u then
-				u:Destroy()
+			local field = balloons:FindFirstChild("FieldBalloons")
+
+			if field then
+				alwHide("balloons", field, balloons)
 			end
 
-			local u = workspace:FindFirstChild("Campsite")
-
-			if u then
-				u:Destroy()
+			if t22 then
+				t22.balloons = {}
 			end
+		else
+			alwRestoreBalloons()
+		end
+	end, "balloons")
 
-			local u = workspace:FindFirstChild("ClassicMinigame")
+	local function antilagTextureMap()
+		return setmetatable({}, {
+			__mode = "k"
+		})
+	end
 
-			if u then
-				u:Destroy()
-			end
+	local textureState = {
+		active = false,
+		parts = antilagTextureMap(),
+		hidden = antilagTextureMap(),
+		barriers = antilagTextureMap(),
+		storage = nil
+	}
 
-			local u = workspace:FindFirstChild("Cubs")
+	local function antilagTextureAnchors()
+		local anchors = {}
+		local toys = workspace:FindFirstChild("Toys")
 
-			if u then
-				u:Destroy()
-			end
+		if toys then
+			local printer = toys:FindFirstChild("Sticker Printer")
 
-			local u = workspace:FindFirstChild("Faces")
+			if printer then
+				local model = printer:FindFirstChild("StickerPrinterModel")
 
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("FieldDecos")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Frame")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Frogs")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Goo")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Paths")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Invisible Walls")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Leaderboards")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Territories")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("TheGamesEvent")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("TheGames_WideBanners")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Bee Bear Hive")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Noob Bear")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("OnettNPC")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Pro Bear")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Top Bear")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("BuckoAtHQ")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("RileyAtHQ")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Honey")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Lion")
-
-			if u then
-				u:Destroy()
-			end
-
-			local u = workspace:FindFirstChild("Map")
-
-			if u then
-				local O = u:FindFirstChild("Fences")
-
-				if O then
-					u.Fences:Destroy()
+				if model then
+					anchors[#anchors + 1] = model
 				end
 			end
 
-			local u = workspace:FindFirstChild("HiveDeco")
+			local stack = toys:FindFirstChild("Sticker Stack")
 
-			if u then
-				local O = u:FindFirstChild("HiveModels")
+			if stack then
+				local model = stack:FindFirstChild("StackModel")
 
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("StickerCanvases")
-
-				if O then
-					O:Destroy()
-				end
-			end
-
-			local u = workspace:FindFirstChild("HivePlatforms")
-
-			if u then
-				for O, O in ipairs(u:GetChildren()) do
-					for u, u in ipairs(O:GetChildren()) do
-						if u.Name == "Platform" then
-							u.CanCollide = false
-						elseif u.Name ~= "Hive" and u.Name ~= "PlayerRef" then
-							u:Destroy()
-						end
-					end
-				end
-			end
-
-			local u = workspace:FindFirstChild("Decorations")
-
-			if u then
-				local O = u:FindFirstChild("Misc")
-
-				if O then
-					for x, x in ipairs(O:GetChildren()) do
-						if string.find(x.Name, "Blue Flower") or x.Name == "Bamboo" or x.Name == "Bush" or x.Name == "Mushroom" then
-							x:Destroy()
-						end
-					end
-				end
-
-				local O = u:FindFirstChild("35ZoneCave")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("BubbleWandChimney")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("TreatBooth")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("Coconut Field")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("Pepper Patch")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("Pine Tree")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("SpiderCave")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("Petal Shop")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("JumpGames")
-
-				if O then
-					O:Destroy()
-				end
-
-				local O = u:FindFirstChild("PEggMaze")
-
-				if O then
-					O:Destroy()
-				end
-
-				for O, O in ipairs(u:GetChildren()) do
-					if string.find(O.Name, "Dandelion") or string.find(O.Name, "Clover") or string.find(O.Name, "Rose") or string.find(O.Name, "Sign") or string.find(O.Name, "Glider") or O.Name == "ShopWord" then
-						O:Destroy()
-					end
-				end
-			end
-
-			for u, u in ipairs(workspace:GetChildren()) do
-				if u.ClassName == "Part" and u.CollisionGroup == "BoostBallBarrier" then
-					u:Destroy()
-				end
-			end
-
-			for u, u in ipairs(removelinks) do
-				u74[u] = nil
-				u75[u] = nil
-
-				for Q, Q in pairs(u75) do
-					Q[u] = nil
+				if model then
+					anchors[#anchors + 1] = model
 				end
 			end
 		end
-	end, "antilag", "decorations")
+
+		local collectibles = workspace:FindFirstChild("Collectibles")
+
+		if collectibles then
+			anchors[#anchors + 1] = collectibles
+		end
+
+		local particles = workspace:FindFirstChild("Particles")
+
+		if particles then
+			anchors[#anchors + 1] = particles
+		end
+
+		local hive = t4.hive
+
+		if not hive then
+			local honeycomb = LocalPlayer:FindFirstChild("Honeycomb")
+
+			if honeycomb then
+				hive = honeycomb.Value
+			end
+		end
+
+		if hive then
+			anchors[#anchors + 1] = hive
+		end
+
+		local stations = workspace:FindFirstChild("Stations")
+
+		if stations then
+			anchors[#anchors + 1] = stations
+		end
+
+		local camera = workspace:FindFirstChild("Camera") or workspace.CurrentCamera
+		local duped = camera and camera:FindFirstChild("DupedTokens")
+
+		if duped then
+			anchors[#anchors + 1] = duped
+		end
+
+		return anchors
+	end
+
+	local function antilagIsInAnchors(s, anchors)
+		for _, anchor in ipairs(anchors) do
+			if s:IsDescendantOf(anchor) then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function antilagDecalProtected(s, anchors)
+		if s.Texture == "rbxassetid://3581259086" then
+			return true
+		end
+
+		return antilagIsInAnchors(s, anchors or antilagTextureAnchors())
+	end
+
+	local function antilagEmitterProtected(s, particles)
+		if s.Name == "PuffshroomSpores" then
+			return true
+		end
+
+		if particles == nil then
+			particles = workspace:FindFirstChild("Particles")
+		end
+
+		return particles ~= nil and s:IsDescendantOf(particles)
+	end
+
+	local function antilagTexturePart(F)
+		return F == "BasePart" or F == "Part" or F == "WedgePart" or F == "TrussPart" or F == "UnionOperation" or F == "SpawnLocation"
+	end
+
+	local function antilagTexturesOnAdded(s)
+		if not textureState.active then
+			return
+		end
+
+		local F = s.ClassName
+
+		if not (antilagTexturePart(F) or F == "Decal" or F == "Texture" or F == "ParticleEmitter") then
+			return
+		end
+
+		local storage = textureState.storage
+
+		if not storage or s:IsDescendantOf(storage) then
+			return
+		end
+
+		if antilagTexturePart(F) then
+			if textureState.parts[s] ~= nil or textureState.barriers[s] ~= nil then
+				return
+			end
+
+			if s.CollisionGroup == "BoostBallBarrier" then
+				textureState.barriers[s] = s.Parent
+				s.Parent = storage
+			else
+				textureState.parts[s] = {
+					s.Material,
+					s.Reflectance
+				}
+				s.Material = Enum.Material.Plastic
+				s.Reflectance = 0
+			end
+		elseif F == "Decal" or F == "Texture" then
+			if textureState.hidden[s] == nil and not antilagDecalProtected(s) then
+				textureState.hidden[s] = s.Parent
+				s.Parent = storage
+			end
+		elseif not antilagEmitterProtected(s) and textureState.hidden[s] == nil then
+			textureState.hidden[s] = s.Parent
+			s.Parent = storage
+		end
+	end
+
+	local function antilagTexturesEnable()
+		if textureState.active then
+			return
+		end
+
+		local storage = textureState.storage
+
+		if not storage or not storage.Parent then
+			storage = Instance.new("Folder")
+			storage.Name = "AtlasAntiLagTextures"
+			textureState.storage = storage
+		end
+
+		textureState.active = true
+
+		local anchors = antilagTextureAnchors()
+		local particles = workspace:FindFirstChild("Particles")
+
+		for _, s in ipairs(workspace:GetDescendants()) do
+			local F = s.ClassName
+
+			if antilagTexturePart(F) then
+				if s.CollisionGroup == "BoostBallBarrier" then
+					if textureState.barriers[s] == nil then
+						textureState.barriers[s] = s.Parent
+					end
+
+					s.Parent = storage
+				elseif textureState.parts[s] == nil then
+					textureState.parts[s] = {
+						s.Material,
+						s.Reflectance
+					}
+					s.Material = Enum.Material.Plastic
+					s.Reflectance = 0
+				end
+			elseif (F == "Decal" or F == "Texture") and not antilagDecalProtected(s, anchors) then
+				if textureState.hidden[s] == nil then
+					textureState.hidden[s] = s.Parent
+				end
+
+				s.Parent = storage
+			elseif F == "ParticleEmitter" and not antilagEmitterProtected(s, particles) then
+				if textureState.hidden[s] == nil then
+					textureState.hidden[s] = s.Parent
+				end
+
+				s.Parent = storage
+			end
+		end
+
+		t17:Add("antilagtextures", workspace.DescendantAdded:Connect(antilagTexturesOnAdded))
+	end
+
+	local function antilagTexturesDisable()
+		if not textureState.active then
+			return
+		end
+
+		textureState.active = false
+		t17:Cancel("antilagtextures")
+
+		local storage = textureState.storage
+
+		for part, saved in pairs(textureState.parts) do
+			if part:IsDescendantOf(game) then
+				pcall(function()
+					part.Material = saved[1]
+					part.Reflectance = saved[2]
+				end)
+			end
+		end
+
+		textureState.parts = antilagTextureMap()
+
+		for part, parent in pairs(textureState.barriers) do
+			if t2.antilag.decorations then
+				pcall(function()
+					part:Destroy()
+				end)
+			elseif parent and parent:IsDescendantOf(game) then
+				pcall(function()
+					part.Parent = parent
+				end)
+			else
+				pcall(function()
+					part:Destroy()
+				end)
+			end
+		end
+
+		textureState.barriers = antilagTextureMap()
+
+		for obj, parent in pairs(textureState.hidden) do
+			if parent and parent:IsDescendantOf(game) then
+				pcall(function()
+					obj.Parent = parent
+				end)
+			else
+				pcall(function()
+					obj:Destroy()
+				end)
+			end
+		end
+
+		textureState.hidden = antilagTextureMap()
+
+		if storage then
+			pcall(function()
+				storage:Destroy()
+			end)
+			textureState.storage = nil
+		end
+	end
+
+	AtlasALTexturesRestoreAll = antilagTexturesDisable
+	local v3986 = alSwitch("Destroy Textures", function(u)
+		if u then
+			if not textureState.active then
+				local ok, err = pcall(antilagTexturesEnable)
+
+				if not ok then
+					t18.Notify("Destroy Textures", "Failed to apply:\n" .. tostring(err))
+				end
+			end
+		else
+			local ok, err = pcall(antilagTexturesDisable)
+
+			if not ok then
+				t18.Notify("Destroy Textures", "Failed to restore:\n" .. tostring(err))
+			end
+		end
+
+		t2.antilag.textures = u
+		v38()
+	end, "textures")
+	alSwitch("Destroy Decorations", function(u)
+		if u then
+			if alwDecor.active then
+				return
+			end
+
+			alwDecor.active = true
+
+			-- Top-level folders/instances (exact original list)
+			for _, name in ipairs({
+				"Amulets",
+				"Shell Amulets",
+				"Stickbug Amulets",
+				"BallArrowFolder",
+				"BoostBalls",
+				"Campsite",
+				"ClassicMinigame",
+				"Cubs",
+				"Faces",
+				"FieldDecos",
+				"Frame",
+				"Frogs",
+				"Goo",
+				"Paths",
+				"Invisible Walls",
+				"Leaderboards",
+				"Territories",
+				"TheGamesEvent",
+				"TheGames_WideBanners",
+				"Bee Bear Hive",
+				"Noob Bear",
+				"OnettNPC",
+				"Pro Bear",
+				"Top Bear",
+				"BuckoAtHQ",
+				"RileyAtHQ",
+				"Honey",
+				"Lion"
+			}) do
+				local obj = workspace:FindFirstChild(name)
+
+				if obj then
+					alwHide("decor", obj, workspace)
+				end
+			end
+
+			-- workspace.Map.Fences (keep workspace.Map itself for raycasts / pathfinding)
+			local map = workspace:FindFirstChild("Map")
+
+			if map then
+				local fences = map:FindFirstChild("Fences")
+
+				if fences then
+					alwHide("decor", fences, map)
+				end
+			end
+
+			-- workspace.HiveDeco.HiveModels / StickerCanvases (keep HiveDeco root)
+			local hiveDeco = workspace:FindFirstChild("HiveDeco")
+
+			if hiveDeco then
+				for _, name in ipairs({ "HiveModels", "StickerCanvases" }) do
+					local obj = hiveDeco:FindFirstChild(name)
+
+					if obj then
+						alwHide("decor", obj, hiveDeco)
+					end
+				end
+			end
+
+			-- workspace.HivePlatforms.<hive>.<child> except Platform / Hive / PlayerRef
+			alwDecorPlatforms = {}
+			local hivePlatforms = workspace:FindFirstChild("HivePlatforms")
+
+			if hivePlatforms then
+				for _, hive in ipairs(hivePlatforms:GetChildren()) do
+					for _, child in ipairs(hive:GetChildren()) do
+						if child.Name == "Platform" then
+							alwDecorPlatforms[#alwDecorPlatforms + 1] = {
+								part = child,
+								canCollide = child.CanCollide
+							}
+							child.CanCollide = false
+						elseif child.Name ~= "Hive" and child.Name ~= "PlayerRef" then
+							alwHide("decor", child, hive)
+						end
+					end
+				end
+			end
+
+			-- workspace.Decorations (keep Decorations and Decorations.Misc roots)
+			local decorations = workspace:FindFirstChild("Decorations")
+
+			if decorations then
+				local misc = decorations:FindFirstChild("Misc")
+
+				if misc then
+					for _, child in ipairs(misc:GetChildren()) do
+						if string.find(child.Name, "Blue Flower") or child.Name == "Bamboo" or child.Name == "Bush" or child.Name == "Mushroom" then
+							alwHide("decor", child, misc)
+						end
+					end
+				end
+
+				for _, name in ipairs({
+					"35ZoneCave",
+					"BubbleWandChimney",
+					"TreatBooth",
+					"Coconut Field",
+					"Pepper Patch",
+					"Pine Tree",
+					"SpiderCave",
+					"Petal Shop",
+					"JumpGames",
+					"PEggMaze"
+				}) do
+					local obj = decorations:FindFirstChild(name)
+
+					if obj then
+						alwHide("decor", obj, decorations)
+					end
+				end
+
+				for _, child in ipairs(decorations:GetChildren()) do
+					if string.find(child.Name, "Dandelion") or string.find(child.Name, "Clover") or string.find(child.Name, "Rose") or string.find(child.Name, "Sign") or string.find(child.Name, "Glider") or child.Name == "ShopWord" then
+						alwHide("decor", child, decorations)
+					end
+				end
+			end
+
+			-- Direct workspace Part children with CollisionGroup "BoostBallBarrier"
+			for _, child in ipairs(workspace:GetChildren()) do
+				if child.ClassName == "Part" and child.CollisionGroup == "BoostBallBarrier" then
+					alwHide("decor", child, workspace)
+				end
+			end
+
+			-- Temporarily remove pathfinding links 3258..3260 (reversible snapshot)
+			if not alwDecorLinks and u74 and u75 and removelinks then
+				local snapshot = {}
+
+				for _, id in ipairs(removelinks) do
+					local item = {
+						id = id,
+						vec = u74[id],
+						adj = u75[id],
+						edges = {}
+					}
+
+					for node, adj in pairs(u75) do
+						if adj[id] ~= nil then
+							item.edges[#item.edges + 1] = {
+								node = node,
+								value = adj[id]
+							}
+						end
+					end
+
+					snapshot[#snapshot + 1] = item
+				end
+
+				for _, item in ipairs(snapshot) do
+					u74[item.id] = nil
+					u75[item.id] = nil
+				end
+
+				for _, item in ipairs(snapshot) do
+					for _, edge in ipairs(item.edges) do
+						local adj = u75[edge.node]
+
+						if adj then
+							adj[item.id] = nil
+						end
+					end
+				end
+
+				alwDecorLinks = snapshot
+			end
+		else
+			alwRestoreDecor()
+		end
+	end, "decorations")
+
 	v3986.Set(t2.antilag.textures)
-	v3931.AddSwitch("Disable 3D Rendering", function(u)
-		RunService:Set3dRenderingEnabled(not u)
 
-		if u then
-			local u = Instance.new("Frame")
+	-- ===== Anti Lag env helpers: snapshot original state, apply, restore =====
+	-- Snapshot data lives in _G.__atlas_env so it survives a reload / re-exec. The old instance's
+	-- ScreenGui.Destroying only cancels its connections, so values written to Lighting / Terrain /
+	-- settings() / PlayerGui / RunService would stay modified and a fresh instance would otherwise
+	-- record those modified values as "originals". Only plain data is persisted (no closures).
+	local atlasEnv = _G.__atlas_env
 
-			u.Size = UDim2.new(1, 0, 1, 0)
-			u.BackgroundColor3 = Color3.new(0, 0, 0)
-			u.BorderSizePixel = 0
-			u.ZIndex = 0
-			u.Parent = ScreenGui
-		else
-			local u = ScreenGui:FindFirstChild("Frame")
+	if type(atlasEnv) ~= "table" then
+		atlasEnv = {}
+		_G.__atlas_env = atlasEnv
+	end
 
-			if u then
-				u:Destroy()
+	local function atlasEnvRead(obj, prop)
+		local ok, value = pcall(function()
+			return obj[prop]
+		end)
+
+		if ok then
+			return value
+		end
+	end
+
+	local function atlasEnvWrite(obj, prop, value)
+		if value == nil then
+			return false
+		end
+
+		return (pcall(function()
+			obj[prop] = value
+		end))
+	end
+
+	local function atlasEnvSetQuality(value)
+		if value == nil then
+			return false
+		end
+
+		if pcall(function()
+			settings().Rendering.QualityLevel = value
+		end) then
+			return true
+		end
+
+		-- settings() proxy accepts token strings ("Level01".."Level10", "Automatic") and, on some
+		-- builds, Enum.QualityLevel items. If the raw value was rejected, try the other form.
+		local alternate
+
+		if type(value) == "string" then
+			local ok, item = pcall(function()
+				return Enum.QualityLevel[value]
+			end)
+
+			if ok then
+				alternate = item
+			end
+		elseif type(value) == "userdata" then
+			local ok, name = pcall(function()
+				return value.Name
+			end)
+
+			if ok then
+				alternate = name
 			end
 		end
-	end, "antilag", "norender")
-	v3931.AddSwitch("Hide Other Players", function(u)
-		if u and not t17:Get("antilagplayers") then
-			for u, u in game.Players:GetPlayers() do
-				if u ~= LocalPlayer and u.Character then
-					u.Character:Destroy()
-				end
-			end
 
-			t17:Add("antilagplayers", game.Players.PlayerAdded:Connect(function(u)
-				if u ~= LocalPlayer then
-					n1 += 1
-					t17:Add(n1, u.CharacterAdded:Connect(function(u)
-						u:Destroy()
-					end))
-				end
+		if alternate ~= nil then
+			return (pcall(function()
+				settings().Rendering.QualityLevel = alternate
 			end))
 		end
-	end, "antilag", "players")
-	v3931.AddSwitch("Hide BSS UI", function(u)
-		LocalPlayer.PlayerGui.ScreenGui.Enabled = not u
-	end, "antilag", "bssui")
-	v3931.AddSwitch("Anti Lag", function(p474)
-		if p474 and not t17:Get("antilag") then
-			settings().Rendering.QualityLevel = "Level01"
-			workspace.Terrain.WaterWaveSize = 0
-			workspace.Terrain.WaterWaveSpeed = 0
-			workspace.Terrain.WaterReflectance = 0
-			workspace.Terrain.WaterTransparency = 0
-			Lighting.GlobalShadows = false
-			Lighting.FogEnd = math.huge
-			Lighting.FogStart = math.huge
-			Lighting.Brightness = 0
+
+		return false
+	end
+
+	local function atlasEnvApplyLighting()
+		atlasEnvWrite(Lighting, "GlobalShadows", false)
+		atlasEnvWrite(Lighting, "FogEnd", math.huge)
+		atlasEnvWrite(Lighting, "FogStart", math.huge)
+		atlasEnvWrite(Lighting, "Brightness", 0)
+	end
+
+	local function atlasEnvSnapshotMain()
+		-- Never overwrite an existing snapshot: a second enable, or the init call after a reload,
+		-- runs while the world already holds the anti-lag values.
+		local snap = atlasEnv.main
+
+		if snap then
+			return snap
+		end
+
+		snap = {}
+		local ok, quality = pcall(function()
+			return settings().Rendering.QualityLevel
+		end)
+		snap.QualityLevel = ok and quality or nil
+
+		local terrain = workspace.Terrain
+
+		if terrain then
+			snap.WaterWaveSize = atlasEnvRead(terrain, "WaterWaveSize")
+			snap.WaterWaveSpeed = atlasEnvRead(terrain, "WaterWaveSpeed")
+			snap.WaterReflectance = atlasEnvRead(terrain, "WaterReflectance")
+			snap.WaterTransparency = atlasEnvRead(terrain, "WaterTransparency")
+		end
+
+		snap.GlobalShadows = atlasEnvRead(Lighting, "GlobalShadows")
+		snap.FogEnd = atlasEnvRead(Lighting, "FogEnd")
+		snap.FogStart = atlasEnvRead(Lighting, "FogStart")
+		snap.Brightness = atlasEnvRead(Lighting, "Brightness")
+		atlasEnv.main = snap
+
+		return snap
+	end
+
+	local function atlasEnvEnableMain()
+		local snap = atlasEnvSnapshotMain()
+		atlasEnv.mainActive = true
+		atlasEnvSetQuality("Level01")
+
+		local terrain = workspace.Terrain
+
+		if terrain then
+			atlasEnvWrite(terrain, "WaterWaveSize", 0)
+			atlasEnvWrite(terrain, "WaterWaveSpeed", 0)
+			atlasEnvWrite(terrain, "WaterReflectance", 0)
+			atlasEnvWrite(terrain, "WaterTransparency", 0)
+		end
+
+		atlasEnvApplyLighting()
+
+		if not t17:Get("antilag") then
 			t17:Add("antilag", Lighting.Changed:Connect(function()
-				Lighting.GlobalShadows = false
-				Lighting.FogEnd = math.huge
-				Lighting.FogStart = math.huge
-				Lighting.Brightness = 0
+				if not atlasEnv.mainActive then
+					return
+				end
+
+				atlasEnvApplyLighting()
 			end))
-			t9:Event("PlayerSettingsEvent", "PollenPopUps", false)
 		end
-	end, "antilag", "main")
+
+		-- no read API for this player setting exists; remember that WE disabled it
+		local ok = pcall(function()
+			t9:Event("PlayerSettingsEvent", "PollenPopUps", false)
+		end)
+
+		if ok then
+			snap.PopupsDisabled = true
+		end
+	end
+
+	local function atlasEnvRestoreMain()
+		local snap = atlasEnv.main
+		-- stop the guard BEFORE restoring so a queued/deferred Changed callback cannot re-apply
+		atlasEnv.mainActive = false
+		atlasEnv.main = nil
+		t17:Cancel("antilag")
+
+		if not snap then
+			return
+		end
+
+		atlasEnvSetQuality(snap.QualityLevel)
+
+		local terrain = workspace.Terrain
+
+		if terrain then
+			atlasEnvWrite(terrain, "WaterWaveSize", snap.WaterWaveSize)
+			atlasEnvWrite(terrain, "WaterWaveSpeed", snap.WaterWaveSpeed)
+			atlasEnvWrite(terrain, "WaterReflectance", snap.WaterReflectance)
+			atlasEnvWrite(terrain, "WaterTransparency", snap.WaterTransparency)
+		end
+
+		atlasEnvWrite(Lighting, "GlobalShadows", snap.GlobalShadows)
+		-- FogStart first: FogEnd is currently math.huge, setting FogStart first avoids an
+		-- intermediate FogStart > FogEnd clamp while FogEnd still holds its original value
+		atlasEnvWrite(Lighting, "FogStart", snap.FogStart)
+		atlasEnvWrite(Lighting, "FogEnd", snap.FogEnd)
+		atlasEnvWrite(Lighting, "Brightness", snap.Brightness)
+
+		if snap.PopupsDisabled then
+			snap.PopupsDisabled = nil
+			pcall(function()
+				t9:Event("PlayerSettingsEvent", "PollenPopUps", true)
+			end)
+		end
+	end
+
+	local function atlasEnvFindLegacyOverlay()
+		-- old code created an unnamed ("Frame") direct child of ScreenGui; only treat it as ours
+		-- when it has the exact signature the old code produced
+		local child = ScreenGui:FindFirstChild("Frame")
+
+		if child and child:IsA("Frame") and child.Active == false and child.BorderSizePixel == 0 and child.BackgroundColor3 == Color3.new(0, 0, 0) then
+			return child
+		end
+
+		return nil
+	end
+
+	local function atlasEnvSetNoRender(on)
+		local state = atlasEnv.norender
+
+		if on then
+			if not state then
+				state = {}
+				atlasEnv.norender = state
+			end
+
+			pcall(function()
+				RunService:Set3dRenderingEnabled(false)
+			end)
+
+			local overlay = state.overlay
+
+			if overlay and overlay.Parent ~= ScreenGui then
+				-- stale reference (ScreenGui was destroyed on reload / respawn)
+				if state.conn then
+					pcall(function()
+						state.conn:Disconnect()
+					end)
+					state.conn = nil
+				end
+
+				pcall(function()
+					overlay:Destroy()
+				end)
+				state.overlay = nil
+				overlay = nil
+			end
+
+			if not overlay then
+				local legacy = atlasEnvFindLegacyOverlay()
+
+				if legacy then
+					legacy:Destroy()
+				end
+
+				overlay = Instance.new("Frame")
+				overlay.Name = "AtlasNoRenderOverlay"
+				overlay.Size = UDim2.new(1, 0, 1, 0)
+				overlay.BackgroundColor3 = Color3.new(0, 0, 0)
+				overlay.BackgroundTransparency = 0
+				overlay.BorderSizePixel = 0
+				overlay.Active = false -- never sinks mouse/touch input
+				overlay.ZIndex = 0 -- behind Window / Console (ZIndex >= 1) so the menu stays clickable
+				-- ScreenGui owns a UIScale (line 2204) that scales every child, so a plain (1,0,1,0)
+				-- frame covers only Scale * viewport. A child UIScale of 1/Scale cancels it.
+				local uiScaleObj = ScreenGui:FindFirstChildOfClass("UIScale")
+				local counter = Instance.new("UIScale")
+				counter.Name = "AtlasNoRenderCounter"
+				counter.Scale = 1 / math.clamp((uiScaleObj and uiScaleObj.Scale) or 1, 0.05, 20)
+				counter.Parent = overlay
+				overlay.Parent = ScreenGui
+				state.overlay = overlay
+
+				if uiScaleObj then
+					state.conn = uiScaleObj:GetPropertyChangedSignal("Scale"):Connect(function()
+						pcall(function()
+							counter.Scale = 1 / math.clamp(uiScaleObj.Scale, 0.05, 20)
+						end)
+					end)
+				end
+			end
+		else
+			atlasEnv.norender = nil
+			pcall(function()
+				RunService:Set3dRenderingEnabled(true)
+			end)
+
+			if state then
+				if state.conn then
+					pcall(function()
+						state.conn:Disconnect()
+					end)
+					state.conn = nil
+				end
+
+				if state.overlay then
+					pcall(function()
+						state.overlay:Destroy()
+					end)
+					state.overlay = nil
+				end
+			end
+
+			-- also clean whatever is attached to the *current* ScreenGui (reload / respawn / double init)
+			local named = ScreenGui:FindFirstChild("AtlasNoRenderOverlay")
+
+			if named then
+				named:Destroy()
+			end
+
+			local legacy = atlasEnvFindLegacyOverlay()
+
+			if legacy then
+				legacy:Destroy()
+			end
+		end
+	end
+
+	local function atlasEnvSetBssUi(hidden)
+		local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+		local bssGui = playerGui and playerGui:FindFirstChild("ScreenGui")
+
+		if not bssGui then
+			if not hidden then
+				atlasEnv.bssui = nil
+			end
+
+			return false
+		end
+
+		if hidden then
+			local state = atlasEnv.bssui
+
+			if not state then
+				state = {}
+				atlasEnv.bssui = state
+			end
+
+			-- remember the game's own state (normally true) so OFF restores it instead of a blind true
+			if state.Enabled == nil then
+				state.Enabled = bssGui.Enabled
+			end
+
+			bssGui.Enabled = false
+		else
+			local state = atlasEnv.bssui
+			atlasEnv.bssui = nil
+			local original = state and state.Enabled
+
+			if original == nil then
+				original = true -- no snapshot (never enabled by us): re-enable rather than leave hidden
+			end
+
+			bssGui.Enabled = original
+		end
+
+		return true
+	end
+
+	local function atlasEnvReconcile()
+		-- self-heal stale _G.__atlas_env entries left by a previous run whose saved config is false
+		-- (e.g. config edited on disk between runs, or the old session died before OFF)
+		local cfg = t2.antilag or {}
+
+		if atlasEnv.norender and not cfg.norender then
+			atlasEnvSetNoRender(false)
+		end
+
+		if atlasEnv.bssui and not cfg.bssui then
+			atlasEnvSetBssUi(false)
+		end
+
+		if (atlasEnv.main or atlasEnv.mainActive) and not cfg.main then
+			atlasEnvRestoreMain()
+		end
+	end
+	alSwitch("Disable 3D Rendering", function(u)
+		atlasEnvSetNoRender(u)
+	end, "norender")
+
+	alSwitch("Hide Other Players", function(u)
+		if u then
+			if alwPlayers.active then
+				return
+			end
+
+			alwPlayers.active = true
+
+			local players = game.Players
+
+			t17:Cancel("antilagplayers")
+			t17:Cancel("antilagplayers_removing")
+			t17:Add("antilagplayers", players.PlayerAdded:Connect(function(player)
+				if alwPlayers.active then
+					alwHookPlayer(player)
+				end
+			end))
+			t17:Add("antilagplayers_removing", players.PlayerRemoving:Connect(function(player)
+				local key = "antilagplayers_char_" .. tostring(player.UserId)
+				t17:Cancel(key)
+				alwPlayers.charKeys[key] = nil
+			end))
+
+			for _, player in ipairs(players:GetPlayers()) do
+				if player ~= LocalPlayer then
+					alwHookPlayer(player)
+				end
+			end
+		else
+			alwPlayers.active = false
+			t17:Cancel("antilagplayers")
+			t17:Cancel("antilagplayers_removing")
+
+			for key in pairs(alwPlayers.charKeys) do
+				t17:Cancel(key)
+			end
+
+			alwPlayers.charKeys = {}
+			alwRestorePlayerChars()
+		end
+	end, "players")
+
+	alSwitch("Hide BSS UI", function(u)
+		atlasEnvSetBssUi(u)
+	end, "bssui")
+
+	alSwitch("Anti Lag", function(p474)
+		if p474 then
+			atlasEnvEnableMain()
+		else
+			atlasEnvRestoreMain()
+		end
+	end, "main")
+
+	atlasEnvReconcile()
+	v3931.AddHorizontalAlignment(6)
+	v3931.AddButton("Restore All Optimizations", function()
+		local decor = antiLagSwitches.decorations
+
+		if decor and antiLagState.decorations then
+			pcall(decor.Set, false)
+		end
+
+		for key, sw in pairs(antiLagSwitches) do
+			if key ~= "decorations" and antiLagState[key] then
+				pcall(sw.Set, false)
+			end
+		end
+
+		t18.Notify("Anti Lag", "All optimizations disabled, originals restored")
+	end, 215)
 	v3931.Toggle(true, true)
 	v3932.AddLabel("Use this at your own risk")
 
