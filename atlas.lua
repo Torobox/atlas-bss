@@ -142,6 +142,7 @@ local AtlasEditPending
 local AtlasEditScheduled
 local AtlasALWorldRestoreAll
 local AtlasALTexturesRestoreAll
+local AtlasAnimRestoreAll
 local AtlasThemeOrder = { "Dark", "Light", "Midnight", "Ocean", "Amethyst", "Emerald", "Crimson", "Sand" }
 
 local function AT(name, ...)
@@ -482,6 +483,9 @@ do
 			rileybee = false,
 			honeybee = false,
 			polarbear = false
+		},
+		animations = {
+			pack = "Default"
 		},
 		antilag = {
 			tokens = false,
@@ -6093,7 +6097,8 @@ do
 					rbc = t18.AddTab("RBC", "http://www.roblox.com/asset/?id=113324128574355", true),
 					webhook = t18.AddTab("Webhook", "rbxassetid://10723426722", true),
 					config = t18.AddTab("Config", "rbxassetid://10734950309", true),
-					debug = t18.AddTab("Debug", "rbxassetid://10709782845", true)
+					debug = t18.AddTab("Debug", "rbxassetid://10709782845", true),
+					animations = t18.AddTab("Animations", "rbxassetid://10747361919", true)
 				}
 				u49 = nil
 				Position = nil
@@ -126210,6 +126215,11 @@ ScreenGui.Destroying:Connect(function()
 	end
 
 	stopMovement()
+
+	if AtlasAnimRestoreAll then
+		pcall(AtlasAnimRestoreAll)
+	end
+
 	t17:CancelAll()
 
 	if AtlasALWorldRestoreAll then
@@ -130331,8 +130341,9 @@ do
 	local debug_ = t20.debug
 	local Debug = debug_.AddFolder("Debug")
 	local v3931 = debug_.AddFolder("Anti Lag", true)
-	local v3932 = debug_.AddFolder("Detected Features")
+	local v3932 = debug_.AddFolder("Detected Features");
 
+	(function()
 	-- ===== [ALW] Reversible Anti-Lag world-object storage =====
 	-- Keeps server instances alive client-side in a parentless Folder so every
 	-- world-object anti-lag switch can be turned back OFF without rejoining.
@@ -132246,6 +132257,7 @@ Are you sure you want to enable it?]])
 		t18.Notify("Anti Lag", "All optimizations disabled, originals restored")
 	end, 215)
 	v3931.Toggle(true, true)
+	end)()
 	v3932.AddLabel("Use this at your own risk")
 
 	local now2
@@ -132530,4 +132542,288 @@ do
 			end
 		end
 	end))
+end
+
+do
+	local AtlasAnimPacks = {
+		Astronaut = { Run = 891636393, Walk = 891636393, Jump = 891627522, Idle = { 891621366, 891633237, 1047759695 }, Fall = 891617961, Swim = 891639666, SwimIdle = 891663592, Climb = 891609353 },
+		Bubbly = { Run = 910025107, Walk = 910034870, Jump = 910016857, Idle = { 910004836, 910009958, 1018536639 }, Fall = 910001910, Swim = 910028158, SwimIdle = 910030921, Climb = 909997997 },
+		Cartoony = { Run = 742638842, Walk = 742640026, Jump = 742637942, Idle = { 742637544, 742638445, 885477856 }, Fall = 742637151, Swim = 742639220, SwimIdle = 742639812, Climb = 742636889 },
+		Elder = { Run = 845386501, Walk = 845403856, Jump = 845398858, Idle = { 845397899, 845400520, 901160519 }, Fall = 845396048, Swim = 845401742, SwimIdle = 845403127, Climb = 845392038 },
+		Knight = { Run = 657564596, Walk = 657552124, Jump = 658409194, Idle = { 657595757, 657568135, 885499184 }, Fall = 657600338, Swim = 657560551, SwimIdle = 657557095, Climb = 658360781 },
+		Levitation = { Run = 616010382, Walk = 616013216, Jump = 616008936, Idle = { 616006778, 616008087, 886862142 }, Fall = 616005863, Swim = 616011509, SwimIdle = 616012453, Climb = 616003713 },
+		Mage = { Run = 707861613, Walk = 707897309, Jump = 707853694, Idle = { 707742142, 707855907, 885508740 }, Fall = 707829716, Swim = 707876443, SwimIdle = 707894699, Climb = 707826056 },
+		Ninja = { Run = 656118852, Walk = 656121766, Jump = 656117878, Idle = { 656117400, 656118341, 886742569 }, Fall = 656115606, Swim = 656119721, SwimIdle = 656121397, Climb = 656114359 },
+		Pirate = { Run = 750783738, Walk = 750785693, Jump = 750782230, Idle = { 750781874, 750782770, 885515365 }, Fall = 750780242, Swim = 750784579, SwimIdle = 750785176, Climb = 750779899 },
+		Robot = { Run = 616091570, Walk = 616095330, Jump = 616090535, Idle = { 616088211, 616089559, 885531463 }, Fall = 616087089, Swim = 616092998, SwimIdle = 616094091, Climb = 616086039 },
+		Rthro = { Run = 2510198475, Walk = 2510202577, Jump = 2510197830, Idle = { 2510197257, 2510196951, 3711062489 }, Fall = 2510195892, Swim = 2510199791, SwimIdle = 2510201162, Climb = 2510192778 },
+		Stylish = { Run = 616140816, Walk = 616146177, Jump = 616139451, Idle = { 616136790, 616138447, 886888594 }, Fall = 616134815, Swim = 616143378, SwimIdle = 616144772, Climb = 616133594 },
+		Superhero = { Run = 616117076, Walk = 616122287, Jump = 616115533, Idle = { 616111295, 616113536, 885535855 }, Fall = 616108001, Swim = 616119360, SwimIdle = 616120861, Climb = 616104706 },
+		Toy = { Run = 782842708, Walk = 782843345, Jump = 782847020, Idle = { 782841498, 782845736, 980952228 }, Fall = 782846423, Swim = 782844582, SwimIdle = 782845186, Climb = 782843869 },
+		Vampire = { Run = 1083462077, Walk = 1083473930, Jump = 1083455352, Idle = { 1083445855, 1083450166, 1088037547 }, Fall = 1083443587, Swim = 1083464683, SwimIdle = 1083467779, Climb = 1083439238 },
+		Werewolf = { Run = 1083216690, Walk = 1083178339, Jump = 1083218792, Idle = { 1083195517, 1083214717, 1099492820 }, Fall = 1083189019, Swim = 1083222527, SwimIdle = 1083225406, Climb = 1083182000 },
+		Zombie = { Run = 616163682, Walk = 616168032, Jump = 616161997, Idle = { 616158929, 616160636, 885545458 }, Fall = 616157476, Swim = 616165109, SwimIdle = 616166655, Climb = 616156119 }
+	}
+	local packOrder = { "Astronaut", "Bubbly", "Cartoony", "Elder", "Knight", "Levitation", "Mage", "Ninja", "Pirate", "Robot", "Rthro", "Stylish", "Superhero", "Toy", "Vampire", "Werewolf", "Zombie" }
+	local packNames = { "Default" }
+
+	for _, n in ipairs(packOrder) do
+		table.insert(packNames, n)
+	end
+
+	local snapshots = setmetatable({}, {
+		__mode = "k"
+	})
+	local currentPack = "Default"
+	local generation = 0
+
+	local function animEntry(animate, folderName, names, allowAny)
+		local folder = animate:FindFirstChild(folderName)
+
+		if not folder then
+			return nil
+		end
+
+		for _, n in ipairs(names) do
+			local v = folder:FindFirstChild(n)
+
+			if v and v:IsA("StringValue") then
+				return v
+			end
+		end
+
+		if allowAny then
+			for _, d in ipairs(folder:GetDescendants()) do
+				if d:IsA("StringValue") then
+					return d
+				end
+			end
+		end
+
+		return nil
+	end
+
+	local function setAnimId(animate, folderName, names, id, allowAny)
+		if not id then
+			return
+		end
+
+		local v = animEntry(animate, folderName, names, allowAny)
+
+		if v then
+			pcall(function()
+				v.Value = "rbxassetid://" .. tostring(id)
+			end)
+		end
+	end
+
+	local function snapshotAnimate(character, animate)
+		if snapshots[character] then
+			return
+		end
+
+		local snap = {}
+
+		for _, d in ipairs(animate:GetDescendants()) do
+			if d:IsA("StringValue") then
+				snap[#snap + 1] = { obj = d, value = d.Value }
+			end
+		end
+
+		snapshots[character] = snap
+	end
+
+	local function restoreAnimate(character)
+		local snap = snapshots[character]
+
+		if not snap then
+			return
+		end
+
+		for _, item in ipairs(snap) do
+			local ok, parent = pcall(function()
+				return item.obj.Parent
+			end)
+
+			if ok and parent then
+				pcall(function()
+					item.obj.Value = item.value
+				end)
+			end
+		end
+	end
+
+	local function restartAnimate(character, animate, humanoid)
+		local animator = humanoid:FindFirstChildOfClass("Animator")
+
+		if animator then
+			pcall(function()
+				for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+					track:Stop(0)
+				end
+			end)
+		end
+
+		pcall(function()
+			animate.Disabled = true
+		end)
+		task.wait()
+
+		if animate and animate.Parent then
+			pcall(function()
+				animate.Disabled = false
+			end)
+		end
+	end
+
+	local function applyPackTo(packName, character, gen)
+		character = character or LocalPlayer.Character
+
+		if not character then
+			return
+		end
+
+		for _ = 1, 20 do
+			if character.Parent then
+				break
+			end
+
+			task.wait(0.05)
+		end
+
+		if not character.Parent then
+			return
+		end
+
+		local humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 5)
+
+		if not humanoid then
+			return
+		end
+
+		local animate = character:FindFirstChild("Animate")
+
+		if not animate then
+			animate = character:WaitForChild("Animate", 5)
+		end
+
+		if gen and gen ~= generation then
+			return
+		end
+
+		if not animate then
+			if packName ~= "Default" then
+				t18.Notify("Animations", "Animate script not found")
+			end
+
+			return
+		end
+
+		restoreAnimate(character)
+
+		if packName ~= "Default" then
+			if humanoid.RigType ~= Enum.RigType.R15 then
+				t18.Notify("Animations", "Animation packs require an R15 avatar")
+				return
+			end
+
+			local pack = AtlasAnimPacks[packName]
+
+			if not pack then
+				return
+			end
+
+			snapshotAnimate(character, animate)
+			setAnimId(animate, "run", { "RunAnim" }, pack.Run, true)
+			setAnimId(animate, "walk", { "WalkAnim" }, pack.Walk, true)
+			setAnimId(animate, "jump", { "JumpAnim" }, pack.Jump, true)
+			setAnimId(animate, "idle", { "Animation1" }, pack.Idle[1], false)
+			setAnimId(animate, "idle", { "Animation2" }, pack.Idle[2], false)
+			setAnimId(animate, "idle", { "Animation3" }, pack.Idle[3], false)
+			setAnimId(animate, "fall", { "FallAnim" }, pack.Fall, true)
+			setAnimId(animate, "climb", { "ClimbAnim" }, pack.Climb, true)
+			setAnimId(animate, "swim", { "Swim", "SwimAnim" }, pack.Swim, true)
+			setAnimId(animate, "swimidle", { "SwimIdle", "SwimIdleAnim" }, pack.SwimIdle, true)
+		end
+
+		restartAnimate(character, animate, humanoid)
+	end
+
+	local function refreshAnimListener()
+		if currentPack ~= "Default" then
+			if not t17:Get("atlasanims") then
+				t17:Add("atlasanims", LocalPlayer.CharacterAdded:Connect(function(character)
+					local gen = generation
+
+					task.spawn(function()
+						task.wait(0.15)
+
+						if gen ~= generation or currentPack == "Default" then
+							return
+						end
+
+						applyPackTo(currentPack, character, gen)
+					end)
+				end))
+			end
+		else
+			t17:Cancel("atlasanims")
+		end
+	end
+
+	local function setAnimPack(packName)
+		if type(packName) ~= "string" then
+			return
+		end
+
+		if packName ~= "Default" and not AtlasAnimPacks[packName] then
+			packName = "Default"
+		end
+
+		if packName == currentPack then
+			return
+		end
+
+		currentPack = packName
+		generation = generation + 1
+		local gen = generation
+		refreshAnimListener()
+
+		task.spawn(function()
+			applyPackTo(packName, nil, gen)
+		end)
+	end
+
+	AtlasAnimRestoreAll = function()
+		for character in pairs(snapshots) do
+			restoreAnimate(character)
+		end
+
+		snapshots = setmetatable({}, {
+			__mode = "k"
+		})
+	end
+
+	local AnimFolder = t20.animations.AddFolder("Animation Changer")
+	AnimFolder.AddLabel("Animation packs work on R15 avatars (client-side)")
+	AnimFolder.AddDropdown("Animation Pack", packNames, nil, function(u)
+		if u then
+			if t2.animations then
+				t2.animations.pack = u
+			end
+
+			setAnimPack(u)
+		end
+	end, "animations", "pack", {
+		Width = 220
+	})
+	AnimFolder.AddButton("Reapply Animation Pack", function()
+		generation = generation + 1
+		local gen = generation
+
+		task.spawn(function()
+			applyPackTo(currentPack, nil, gen)
+		end)
+	end, 180)
+	AnimFolder.Toggle(true)
 end
