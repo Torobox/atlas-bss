@@ -256,15 +256,18 @@ do
 	Lighting = v5("Lighting")
 
 	v14 = function(p2, p3)
+		local url
+
 		if p2 == "script.lua" or p2 == "hivehub.lua" then
-			return _G.githuburl and _G.githuburl .. "/" .. p2 or "https://raw.githubusercontent.com/Chris12089/atlasbss/main/" .. p2
+			url = _G.githuburl and _G.githuburl .. "/" .. p2 or "https://raw.githubusercontent.com/Chris12089/atlasbss/main/" .. p2
+		elseif p3 then
+			url = _G.serverurl and _G.serverurl .. "/" .. p2 or "http://88.99.190.15/" .. p2
+		else
+			url = _G.weburl and _G.weburl .. "/" .. p2 or "https://chris12089.github.io/atlas/" .. p2
 		end
 
-		if p3 then
-			return _G.serverurl and _G.serverurl .. "/" .. p2 or "http://88.99.190.15/" .. p2
-		end
-
-		return _G.weburl and _G.weburl .. "/" .. p2 or "https://chris12089.github.io/atlas/" .. p2
+		-- cache-busting so config reloads / remote files always use the latest version
+		return url .. (string.find(url, "?", 1, true) and "&" or "?") .. "v=" .. tostring(os.time())
 	end
 
 	if game.PlaceId == 15579077077 then
