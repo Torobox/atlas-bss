@@ -129464,11 +129464,12 @@ do
 	-- Only active in Walk mode and only while the "Anti Glide" switch is on. Tween is untouched.
 	local walkSlideFix = function()
 		t17:Cancel("walkslidefix")
+		t17:Cancel("walkslidefix_post")
 
 		local lastMove = 0
 		local wasControlled = false
 
-		t17:Add("walkslidefix", RunService.PreSimulation:Connect(function()
+		local function applySlideFix()
 			if not t2 or not t2.vars or t2.vars.movement ~= "Walk" or t2.vars.antiglide == false then
 				wasControlled = false
 
@@ -129492,10 +129493,13 @@ do
 				return
 			end
 
-			-- don't touch anything while tweening, gliding, seated, dead, etc.
 			local state = hum:GetState()
+			local airborne = hum.FloorMaterial == Enum.Material.Air or state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
 
-			if char:FindFirstChild("Glider") or hum.SeatPart or hum.FloorMaterial == Enum.Material.Air or state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand or state == Enum.HumanoidStateType.Dead then
+			-- don't touch anything while gliding, seated, dead, etc.
+			-- (Jumping/Freefall are controlled too: at high Walk Speed the character
+			-- micro-hops and keeps sliding through the air otherwise)
+			if char:FindFirstChild("Glider") and airborne or hum.SeatPart or state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand or state == Enum.HumanoidStateType.Dead then
 				wasControlled = false
 
 				return
@@ -129517,17 +129521,18 @@ do
 
 			if moveH.Magnitude < 0.05 then
 				-- input released: stop the "ice rink" glide instead of waiting for physics
-				if wasControlled and os.clock() - lastMove < 0.25 then
+				-- (re-applied for a short time because Humanoid physics may add velocity back)
+				if wasControlled and os.clock() - lastMove < 0.4 then
 					hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+				else
+					wasControlled = false
 				end
-
-				wasControlled = false
 
 				return
 			end
 
-			-- while moving on the ground keep the velocity aimed exactly where the
-			-- player is going, so turns are instant and there is nothing to drift
+			-- keep the velocity aimed exactly where the player is going, so turns
+			-- are instant and there is nothing to drift (works on the ground and in air)
 			local dir = moveH.Unit
 			local targetSpeed = walkSpeed * math.min(moveH.Magnitude, 1)
 
@@ -129535,7 +129540,12 @@ do
 
 			lastMove = os.clock()
 			wasControlled = true
-		end))
+		end
+
+		-- enforce both before and after the physics step, otherwise Humanoid can
+		-- overwrite the velocity and the character keeps sliding
+		t17:Add("walkslidefix", RunService.PreSimulation:Connect(applySlideFix))
+		t17:Add("walkslidefix_post", RunService.Heartbeat:Connect(applySlideFix))
 	end
 
 	Movement.AddSwitch("Enable Walk Speed", function(p466)
@@ -129579,6 +129589,7 @@ do
 			end
 		else
 			t17:Cancel("walkslidefix")
+			t17:Cancel("walkslidefix_post")
 		end
 	end, "vars", "antiglide", {
 		Tooltip = "Stops the character from sliding / drifting\nat high Walk Speed"
@@ -132658,6 +132669,253 @@ do
 		end
 	end
 
+	local controllers = setmetatable({}, {
+		__mode = "k"
+	})
+
+	local function stopAnimController(character, keepAnimate)
+		local ctrl = controllers[character]
+
+		if not ctrl then
+			return
+		end
+
+		controllers[character] = nil
+		ctrl.active = false
+
+		if ctrl.conn then
+			pcall(function()
+				ctrl.conn:Disconnect()
+			end)
+		end
+
+		for _, list in pairs(ctrl.tracks) do
+			for _, track in ipairs(list) do
+				pcall(function()
+					track:Stop(0)
+				end)
+				pcall(function()
+					track:Destroy()
+				end)
+			end
+		end
+
+		if not keepAnimate and character then
+			local animate = character:FindFirstChild("Animate")
+
+			if animate then
+				pcall(function()
+					animate.Disabled = false
+				end)
+			end
+		end
+	end
+
+	local function startAnimController(character, humanoid, animate, pack)
+		stopAnimController(character, true)
+
+		local animator = humanoid:FindFirstChildOfClass("Animator")
+
+		if not animator then
+			animator = Instance.new("Animator")
+			animator.Parent = humanoid
+		end
+
+		if animate then
+			pcall(function()
+				animate.Disabled = true
+			end)
+		end
+
+		local function makeTrack(id, looped)
+			if not id then
+				return nil
+			end
+
+			local anim = Instance.new("Animation")
+			anim.AnimationId = "rbxassetid://" .. tostring(id)
+
+			local ok, track = pcall(function()
+				return animator:LoadAnimation(anim)
+			end)
+
+			if not ok or not track then
+				return nil
+			end
+
+			track.Looped = looped
+			pcall(function()
+				track.Priority = Enum.AnimationPriority.Movement
+			end)
+
+			return track
+		end
+
+		local tracks = {
+			idle = {},
+			run = {},
+			walk = {},
+			jump = {},
+			fall = {},
+			climb = {},
+			swim = {},
+			swimidle = {}
+		}
+
+		for _, id in ipairs(pack.Idle or {}) do
+			local track = makeTrack(id, true)
+
+			if track then
+				table.insert(tracks.idle, track)
+			end
+		end
+
+		local track
+
+		track = makeTrack(pack.Run, true)
+		if track then
+			tracks.run[1] = track
+		end
+		track = makeTrack(pack.Walk, true)
+		if track then
+			tracks.walk[1] = track
+		end
+		track = makeTrack(pack.Jump, false)
+		if track then
+			tracks.jump[1] = track
+		end
+		track = makeTrack(pack.Fall, true)
+		if track then
+			tracks.fall[1] = track
+		end
+		track = makeTrack(pack.Climb, true)
+		if track then
+			tracks.climb[1] = track
+		end
+		track = makeTrack(pack.Swim, true)
+		if track then
+			tracks.swim[1] = track
+		end
+		track = makeTrack(pack.SwimIdle, true)
+		if track then
+			tracks.swimidle[1] = track
+		end
+
+		local ctrl = {
+			active = true,
+			tracks = tracks,
+			currentKey = nil,
+			currentTrack = nil,
+			conn = nil
+		}
+
+		controllers[character] = ctrl
+
+		local function stopAll(except)
+			for _, list in pairs(tracks) do
+				for _, tr in ipairs(list) do
+					if tr ~= except and tr.IsPlaying then
+						pcall(function()
+							tr:Stop(0.1)
+						end)
+					end
+				end
+			end
+		end
+
+		local function play(key, speed)
+			local list = tracks[key]
+			local tr = list and list[1]
+
+			if not tr then
+				return false
+			end
+
+			if ctrl.currentKey == key and ctrl.currentTrack == tr then
+				if speed then
+					pcall(function()
+						tr:AdjustSpeed(speed)
+					end)
+				end
+
+				return true
+			end
+
+			ctrl.currentKey = key
+			ctrl.currentTrack = tr
+			stopAll(tr)
+			pcall(function()
+				tr:Play(0.1, 1, speed or 1)
+			end)
+
+			return true
+		end
+
+		local function update()
+			if not ctrl.active then
+				return
+			end
+
+			if not character.Parent then
+				stopAnimController(character, true)
+
+				return
+			end
+
+			local gameAnimate = character:FindFirstChild("Animate")
+
+			if gameAnimate and not gameAnimate.Disabled then
+				pcall(function()
+					gameAnimate.Disabled = true
+				end)
+			end
+
+			if humanoid.Health <= 0 then
+				if ctrl.currentKey ~= "dead" then
+					ctrl.currentKey = "dead"
+					ctrl.currentTrack = nil
+					stopAll(nil)
+				end
+
+				return
+			end
+
+			local state = humanoid:GetState()
+			local moving = humanoid.MoveDirection.Magnitude > 0.1
+
+			if state == Enum.HumanoidStateType.Climbing then
+				play("climb")
+			elseif state == Enum.HumanoidStateType.Swimming then
+				if moving then
+					play("swim")
+				else
+					play("swimidle")
+				end
+			elseif state == Enum.HumanoidStateType.Freefall then
+				play("fall")
+			elseif state == Enum.HumanoidStateType.Jumping then
+				play("jump")
+			elseif state == Enum.HumanoidStateType.Running or state == Enum.HumanoidStateType.RunningNoPhysics then
+				if moving then
+					local speedFactor = math.clamp(humanoid.WalkSpeed / 16, 0.6, 3)
+
+					if not play("run", speedFactor) then
+						play("walk", speedFactor)
+					end
+				else
+					play("idle")
+				end
+			elseif state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand then
+				play("idle")
+			elseif humanoid.FloorMaterial ~= Enum.Material.Air then
+				play("idle")
+			end
+		end
+
+		ctrl.conn = RunService.Heartbeat:Connect(update)
+		update()
+	end
+
 	local function applyPackTo(packName, character, gen)
 		character = character or LocalPlayer.Character
 
@@ -132686,18 +132944,10 @@ do
 		local animate = character:FindFirstChild("Animate")
 
 		if not animate then
-			animate = character:WaitForChild("Animate", 5)
+			animate = character:WaitForChild("Animate", 1)
 		end
 
 		if gen and gen ~= generation then
-			return
-		end
-
-		if not animate then
-			if packName ~= "Default" then
-				t18.Notify("Animations", "Animate script not found")
-			end
-
 			return
 		end
 
@@ -132705,7 +132955,9 @@ do
 
 		if packName ~= "Default" then
 			if humanoid.RigType ~= Enum.RigType.R15 then
+				stopAnimController(character)
 				t18.Notify("Animations", "Animation packs require an R15 avatar")
+
 				return
 			end
 
@@ -132715,20 +132967,30 @@ do
 				return
 			end
 
-			snapshotAnimate(character, animate)
-			setAnimId(animate, "run", { "RunAnim" }, pack.Run, true)
-			setAnimId(animate, "walk", { "WalkAnim" }, pack.Walk, true)
-			setAnimId(animate, "jump", { "JumpAnim" }, pack.Jump, true)
-			setAnimId(animate, "idle", { "Animation1" }, pack.Idle[1], false)
-			setAnimId(animate, "idle", { "Animation2" }, pack.Idle[2], false)
-			setAnimId(animate, "idle", { "Animation3" }, pack.Idle[3], false)
-			setAnimId(animate, "fall", { "FallAnim" }, pack.Fall, true)
-			setAnimId(animate, "climb", { "ClimbAnim" }, pack.Climb, true)
-			setAnimId(animate, "swim", { "Swim", "SwimAnim" }, pack.Swim, true)
-			setAnimId(animate, "swimidle", { "SwimIdle", "SwimIdleAnim" }, pack.SwimIdle, true)
-		end
+			if animate then
+				snapshotAnimate(character, animate)
+				setAnimId(animate, "run", { "RunAnim" }, pack.Run, true)
+				setAnimId(animate, "walk", { "WalkAnim" }, pack.Walk, true)
+				setAnimId(animate, "jump", { "JumpAnim" }, pack.Jump, true)
+				setAnimId(animate, "idle", { "Animation1" }, pack.Idle[1], false)
+				setAnimId(animate, "idle", { "Animation2" }, pack.Idle[2], false)
+				setAnimId(animate, "idle", { "Animation3" }, pack.Idle[3], false)
+				setAnimId(animate, "fall", { "FallAnim" }, pack.Fall, true)
+				setAnimId(animate, "climb", { "ClimbAnim" }, pack.Climb, true)
+				setAnimId(animate, "swim", { "Swim", "SwimAnim" }, pack.Swim, true)
+				setAnimId(animate, "swimidle", { "SwimIdle", "SwimIdleAnim" }, pack.SwimIdle, true)
+			end
 
-		restartAnimate(character, animate, humanoid)
+			-- Play the pack directly through the Animator. This does not rely on
+			-- restarting the game's Animate script (which does not always reload).
+			startAnimController(character, humanoid, animate, pack)
+		else
+			stopAnimController(character)
+
+			if animate then
+				restartAnimate(character, animate, humanoid)
+			end
+		end
 	end
 
 	local function refreshAnimListener()
@@ -132777,8 +133039,30 @@ do
 	end
 
 	AtlasAnimRestoreAll = function()
+		local chars = {}
+
 		for character in pairs(snapshots) do
+			table.insert(chars, character)
+		end
+
+		for character in pairs(controllers) do
+			table.insert(chars, character)
+		end
+
+		for _, character in ipairs(chars) do
 			restoreAnimate(character)
+			stopAnimController(character)
+		end
+
+		currentPack = "Default"
+		generation = generation + 1
+
+		if t2.animations then
+			t2.animations.pack = "Default"
+		end
+
+		if t17 then
+			t17:Cancel("atlasanims")
 		end
 
 		snapshots = setmetatable({}, {
