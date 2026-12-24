@@ -129743,11 +129743,14 @@ do
 		t17:Cancel("walkslidefix_post")
 
 		local lastMove = 0
-		local wasControlled = false
+		local controlledSpeed = 0
+		local braking = false
+		local zeroSince = nil
 
 		local function applySlideFix()
 			if not t2 or not t2.vars or t2.vars.movement ~= "Walk" or t2.vars.antiglide == false then
-				wasControlled = false
+				braking = false
+				zeroSince = nil
 
 				return
 			end
@@ -129755,7 +129758,8 @@ do
 			local char = LocalPlayer.Character
 
 			if not char then
-				wasControlled = false
+				braking = false
+				zeroSince = nil
 
 				return
 			end
@@ -129764,19 +129768,20 @@ do
 			local hrp = char:FindFirstChild("HumanoidRootPart")
 
 			if not hum or not hrp or hum.Health <= 0 then
-				wasControlled = false
+				braking = false
+				zeroSince = nil
 
 				return
 			end
 
-			local state = hum:GetState()
-			local airborne = hum.FloorMaterial == Enum.Material.Air or state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
-
 			-- Don't touch seated/dead/etc. Jumping/Freefall and the Glider item are
-			-- controlled on purpose too: at high Walk Speed the character micro-hops
+			-- controlled on purpose: at high Walk Speed the character micro-hops
 			-- and keeps sliding through the air otherwise (which feels like ice).
+			local state = hum:GetState()
+
 			if hum.SeatPart or state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand or state == Enum.HumanoidStateType.Dead then
-				wasControlled = false
+				braking = false
+				zeroSince = nil
 
 				return
 			end
@@ -129787,39 +129792,52 @@ do
 			local moveH = Vector3.new(md.X, 0, md.Z)
 			local walkSpeed = math.max(hum.WalkSpeed, 0)
 
-			-- external impulse (cannon, pads, knockback, etc.) - leave physics alone
-			if horiz.Magnitude > walkSpeed * 1.5 + 20 then
-				wasControlled = false
-				lastMove = 0
+			if moveH.Magnitude >= 0.05 then
+				-- actively walking: lock horizontal velocity to the input direction
+				-- at the current Walk Speed (no drift, no acceleration lag)
+				local dir = moveH.Unit
+				local targetSpeed = walkSpeed * math.min(moveH.Magnitude, 1)
+
+				hrp.AssemblyLinearVelocity = Vector3.new(dir.X * targetSpeed, vel.Y, dir.Z * targetSpeed)
+
+				lastMove = os.clock()
+				controlledSpeed = math.max(targetSpeed, 16)
+				braking = true
+				zeroSince = nil
 
 				return
 			end
 
-			if moveH.Magnitude < 0.05 then
-				-- input released: stop the "ice rink" glide immediately instead of
-				-- waiting for physics. Also catch any leftover walking speed even if
-				-- the state changed this frame (micro-hops, landing, Glider item).
-				local recent = wasControlled and os.clock() - lastMove < 0.5
-				local groundedLeftover = not airborne and walkSpeed > 0 and horiz.Magnitude > 0.05 and horiz.Magnitude <= walkSpeed * 1.1 + 5
+			-- no movement input
+			if braking then
+				-- big external impulse (cannon/knockback/pad) after release - let it through
+				if horiz.Magnitude > controlledSpeed * 1.6 + 30 then
+					braking = false
+					zeroSince = nil
 
-				if recent or groundedLeftover then
-					hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
-				else
-					wasControlled = false
+					return
+				end
+
+				-- keep killing horizontal speed every frame until the character
+				-- actually stops (a short timer just prevents fighting real impulses forever)
+				hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+
+				if horiz.Magnitude > 1 then
+					zeroSince = nil
+				elseif not zeroSince then
+					zeroSince = os.clock()
+				elseif os.clock() - zeroSince > 0.15 then
+					braking = false
+					zeroSince = nil
 				end
 
 				return
 			end
 
-			-- keep the velocity aimed exactly where the player is going, so turns
-			-- are instant and there is nothing to drift (works on the ground and in air)
-			local dir = moveH.Unit
-			local targetSpeed = walkSpeed * math.min(moveH.Magnitude, 1)
-
-			hrp.AssemblyLinearVelocity = Vector3.new(dir.X * targetSpeed, vel.Y, dir.Z * targetSpeed)
-
-			lastMove = os.clock()
-			wasControlled = true
+			-- fallback: leftover horizontal momentum while standing on the ground
+			if hum.FloorMaterial ~= Enum.Material.Air and walkSpeed > 0 and horiz.Magnitude > 0.05 and horiz.Magnitude <= walkSpeed * 1.25 + 10 then
+				hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+			end
 		end
 
 		-- enforce both before and after the physics step, otherwise Humanoid can
