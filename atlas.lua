@@ -128961,7 +128961,37 @@ do
 				return
 			end
 
-			local neededBond = (v23.bond[best.Lvl] or 0) - best.Bond
+			local col = tonumber(string.match(tostring(best.Col), "%d+"))
+			local row = tonumber(string.match(tostring(best.Row), "%d+"))
+
+			if not col or not row then
+				stopAutoLevel("Invalid hive cell")
+
+				return
+			end
+
+			local neededBond
+			local okBond, bondLeft = pcall(function()
+				return t9:Event("GetBondToLevel", col, row)
+			end)
+
+			if okBond then
+				if type(bondLeft) == "number" and bondLeft > 0 then
+					neededBond = bondLeft
+				elseif type(bondLeft) == "table" then
+					for _, value in pairs(bondLeft) do
+						if type(value) == "number" and value > 0 then
+							neededBond = value
+
+							break
+						end
+					end
+				end
+			end
+
+			if not neededBond then
+				neededBond = (v23.bond[best.Lvl] or 0) - best.Bond
+			end
 
 			if neededBond <= 0 then
 				neededBond = 10
@@ -129020,11 +129050,20 @@ do
 					})
 				end)
 				task.wait(0.4)
-				t9:CacheUpdate()
+				local newStats = t9:CacheUpdate()
 				t14.time.Treat = nil
+				local nowTreats = 0
 
-				local newInvOk, newInv = pcall(t14.Fetch, t14)
-				local nowTreats = newInvOk and type(newInv) == "table" and tonumber(newInv.Treat) or 0
+				if type(newStats) == "table" and type(newStats.Eggs) == "table" then
+					nowTreats = tonumber(newStats.Eggs.Treat) or 0
+					t9:CacheSet({
+						"Eggs",
+						"Treat"
+					}, nowTreats)
+				else
+					local newInvOk, newInv = pcall(t14.Fetch, t14)
+					nowTreats = newInvOk and type(newInv) == "table" and tonumber(newInv.Treat) or 0
+				end
 
 				if nowTreats <= 0 then
 					stopAutoLevel("Failed to buy Treats (not enough honey?)")
@@ -129035,14 +129074,6 @@ do
 				t18.Notify("Auto Level Hive", "Bought " .. buyAmount .. " Treats")
 			else
 				local feedAmount = math.min(haveTreats, treatsNeeded)
-				local col = tonumber(string.match(tostring(best.Col), "%d+"))
-				local row = tonumber(string.match(tostring(best.Row), "%d+"))
-
-				if not col or not row then
-					stopAutoLevel("Invalid hive cell")
-
-					return
-				end
 
 				if v40(LocalPlayer.SpawnPos.Value.Position, true) > 9 then
 					v82(LocalPlayer.SpawnPos.Value.Position, "Hive")
@@ -129051,11 +129082,11 @@ do
 
 				t7.log("Auto Level Hive: feeding", feedAmount, "Treats to", best.Type, "lvl", best.Lvl)
 
-				local ConstructHiveCellFromEgg, newHoneycomb, newDiscovered, newEggUses = t9:Event("ConstructHiveCellFromEgg", col, row, "Treat", feedAmount, false)
+				local newTreats, fedOk, newHoneycomb, newDiscovered, newEggUses = t9:Event("ConstructHiveCellFromEgg", col, row, "Treat", feedAmount, false)
 
-				if not newHoneycomb then
+				if not fedOk or not newHoneycomb then
 					t7.warn("Failed to feed Treats")
-					task.wait(0.5)
+					task.wait(0.6)
 
 					if not t2.hive.autolevel then
 						break
@@ -129069,14 +129100,15 @@ do
 					t9:CacheSet({
 						"Eggs",
 						"Treat"
-					}, ConstructHiveCellFromEgg)
+					}, newTreats)
 					t9:CacheSet("Honeycomb", newHoneycomb)
 					t9:CacheSet("DiscoveredBees", newDiscovered)
 					t9:CacheSet({
 						"Totals",
 						"EggUses"
 					}, newEggUses)
-					task.wait(0.25)
+					t14.time.Treat = nil
+					task.wait(0.3)
 				end
 			end
 		end
