@@ -129750,10 +129750,10 @@ do
 			local state = hum:GetState()
 			local airborne = hum.FloorMaterial == Enum.Material.Air or state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
 
-			-- don't touch anything while gliding, seated, dead, etc.
-			-- (Jumping/Freefall are controlled too: at high Walk Speed the character
-			-- micro-hops and keeps sliding through the air otherwise)
-			if char:FindFirstChild("Glider") and airborne or hum.SeatPart or state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand or state == Enum.HumanoidStateType.Dead then
+			-- Don't touch seated/dead/etc. Jumping/Freefall and the Glider item are
+			-- controlled on purpose too: at high Walk Speed the character micro-hops
+			-- and keeps sliding through the air otherwise (which feels like ice).
+			if hum.SeatPart or state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand or state == Enum.HumanoidStateType.Dead then
 				wasControlled = false
 
 				return
@@ -129774,9 +129774,13 @@ do
 			end
 
 			if moveH.Magnitude < 0.05 then
-				-- input released: stop the "ice rink" glide instead of waiting for physics
-				-- (re-applied for a short time because Humanoid physics may add velocity back)
-				if wasControlled and os.clock() - lastMove < 0.4 then
+				-- input released: stop the "ice rink" glide immediately instead of
+				-- waiting for physics. Also catch any leftover walking speed even if
+				-- the state changed this frame (micro-hops, landing, Glider item).
+				local recent = wasControlled and os.clock() - lastMove < 0.5
+				local groundedLeftover = not airborne and walkSpeed > 0 and horiz.Magnitude > 0.05 and horiz.Magnitude <= walkSpeed * 1.1 + 5
+
+				if recent or groundedLeftover then
 					hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
 				else
 					wasControlled = false
