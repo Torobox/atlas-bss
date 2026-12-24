@@ -133266,7 +133266,7 @@ do
 		restoreAnimate(character)
 
 		if packName ~= "Default" then
-			if humanoid.RigType ~= Enum.RigType.R15 then
+			if humanoid.RigType ~= Enum.HumanoidRigType.R15 then
 				stopAnimController(character)
 				t18.Notify("Animations", "Animation packs require an R15 avatar")
 
