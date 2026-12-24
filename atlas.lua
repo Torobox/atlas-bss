@@ -3236,9 +3236,19 @@ do
 					ImageLabel2.Position = UDim2.new(0, 5, 0, 5)
 					ImageLabel2.Size = UDim2.new(0, 12, 0, 12)
 					ImageLabel2.Parent = Frame5
+					local searchOpened = {}
+
 					TextBox.Changed:Connect(function()
 						local q = string.lower(TextBox.Text)
 						local isEmpty = #q == 0 or TextBox.Text == "Search"
+
+						if isEmpty then
+							for folder, api in pairs(searchOpened) do
+								pcall(api.Toggle, false)
+							end
+
+							table.clear(searchOpened)
+						end
 
 						for _, child in ipairs(ScrollingFrame2:GetChildren()) do
 							if child.Name == "TextButton" then
@@ -3285,7 +3295,16 @@ do
 
 											if not isEmpty and matched then
 												anyMatch = true
-												pcall(api.Toggle, true)
+
+												local isOpen = api.IsOpen and api.IsOpen()
+
+												if not isOpen then
+													pcall(api.Toggle, true)
+													searchOpened[folder] = api
+												end
+											elseif searchOpened[folder] then
+												searchOpened[folder] = nil
+												pcall(api.Toggle, false)
 											end
 										end
 									end
@@ -4476,6 +4495,9 @@ do
 									TweenService:Create(TextButton.Indicator, TweenInfo.new(0.08, Enum.EasingStyle.Linear, Enum.EasingDirection.In), {
 										Rotation = p103 and 90 or 180
 									}):Play()
+								end,
+								IsOpen = function()
+									return u344
 								end,
 								Refresh = function()
 									if u347 then
