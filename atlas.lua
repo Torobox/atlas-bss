@@ -6560,7 +6560,12 @@ do
 					end
 
 					t17:Add("collectibles", workspace.Collectibles.ChildAdded:Connect(function(u)
-						local c = u.FrontDecal.Texture
+						if not u:IsA("BasePart") then
+							return
+						end
+
+						local front = u:FindFirstChild("FrontDecal")
+						local c = front and front.Texture or ""
 
 						if t2.detected.fastraretween and not t4.stop and not t4.fasttween and not t4.stopfasttween and (t4.rares[string.match(c, "%d+")] or t4.rares.Sticker and u:FindFirstChild("Spots")) then
 							v782(u.Position)
@@ -112836,22 +112841,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						local retryAt = t22.tokenRetry and t22.tokenRetry[k]
 
 						if (not retryAt or retryAt <= os.clock()) and (not p324.checkheight or math.abs(k.Position.Y - v18().Position.Y) < 6) then
-							if not p324.ignorefield or v55(k.Position) then
-								if p324.ignorefield then
-									continue
-								end
+							local distH = v40(k.Position, true)
+							local tokenField = v55(k.Position)
+							local fieldOk = p324.ignorefield or tokenField == u49 or (tokenField == nil and distH <= 300)
 
-								if v55(k.Position) ~= u49 then
-									continue
-								end
-							end
-
-							if not p324.avoid or not v282(k.Position, p324.avoid) then
-								local v1832 = v40(k.Position, true)
-
-								if not t155 or v1832 < t155.d then
+							if fieldOk and (not p324.avoid or not v282(k.Position, p324.avoid)) then
+								if not t155 or distH < t155.d then
 									t155 = {
-										d = v1832,
+										d = distH,
 										v = k
 									}
 								end
@@ -112868,11 +112865,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 						if not retryAt or retryAt <= os.clock() then
 							local v1834 = k.Name == true
-							local Icon = v1834 and k.Icon or k.FrontDecal.Texture
+							local front = not v1834 and k:FindFirstChild("FrontDecal")
+							local Icon = v1834 and k.Icon or front and front.Texture or ""
+							local distH = v40(k.Position, true)
+							local tokenField = v55(k.Position)
+							local fieldOk = p324.ignorefield or tokenField == u49 or (tokenField == nil and distH <= 300)
 
-							if (p324.loot2 or not ((autofarm.ignorehoneytokens or p324.loot) and (Icon == "rbxassetid://1472135114" or Icon == "rbxassetid://2028574353"))) and (not p324.checkheight or math.abs(k.Position.Y - v18().Position.Y) < 6) and not ((not p324.ignorefield or v55(k.Position)) and (p324.ignorefield or v55(k.Position) ~= u49)) then
+							if (p324.loot2 or not ((autofarm.ignorehoneytokens or p324.loot) and (Icon == "rbxassetid://1472135114" or Icon == "rbxassetid://2028574353"))) and (not p324.checkheight or math.abs(k.Position.Y - v18().Position.Y) < 6) and fieldOk then
 								if not p324.avoid or not v282(k.Position, p324.avoid) then
-									local v1836 = v40(k.Position, true)
+									local v1836 = distH
 
 									if not p324.ignoreprio and (not t155 or v1836 < t155.d) and (v1834 and k.Rainbow or not v1834 and k:FindFirstChild("Spots") or p324.loot and t27.sprout[string.match(Icon, "%d+")] or not p324.loot and t27.autofarm[string.match(Icon, "%d+")]) then
 										t155 = {
@@ -114491,7 +114492,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							nearSince = now
 						end
 
-						-- keep steering onto the token and dwell there so Touched fires
+						-- keep steering onto the token and dwell there so server proximity fires
 						hum:MoveTo(tokenPos)
 
 						if tokenVirtual then
@@ -114504,12 +114505,38 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							collected = true
 
 							break
-						elseif now - nearSince >= 0.6 then
-							break
+						else
+							-- Fallback: make sure the root actually overlaps the token even if
+							-- Humanoid stopped short / lagged / the token hovers higher than 5 studs.
+							if now - nearSince >= 0.12 then
+								local root = v18()
+								local targetY = math.max(tokenPos.Y - 2.5, root.Position.Y - 1)
+
+								pcall(function()
+									root.CFrame = CFrame.new(Vector3.new(tokenPos.X, targetY, tokenPos.Z))
+									root.AssemblyLinearVelocity = Vector3.zero
+								end)
+							end
+
+							if now - nearSince >= 0.55 then
+								break
+							end
 						end
 					else
 						nearSince = nil
 						hum:MoveTo(tokenPos)
+
+						-- Something blocked the walk (obstacle / wrong state) and time is running out:
+						-- snap directly to the token's XZ so server-side proximity collection registers.
+						if not tokenVirtual and now > deadline - 1.2 then
+							local root = v18()
+							local targetY = math.max(tokenPos.Y - 2.5, root.Position.Y - 1)
+
+							pcall(function()
+								root.CFrame = CFrame.new(Vector3.new(tokenPos.X, targetY, tokenPos.Z))
+								root.AssemblyLinearVelocity = Vector3.zero
+							end)
+						end
 					end
 
 					if now > deadline then
