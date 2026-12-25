@@ -6564,6 +6564,15 @@ do
 
 						if t2.detected.fastraretween and not t4.stop and not t4.fasttween and not t4.stopfasttween and (t4.rares[string.match(c, "%d+")] or t4.rares.Sticker and u:FindFirstChild("Spots")) then
 							v782(u.Position)
+
+							-- if the CFrame tween missed the token, keep it tracked so autofarm can walk to it
+							if u.Parent then
+								if c == "rbxassetid://1629547638" then
+									t22.tokenlink[u] = true
+								else
+									t22.tokens[u] = true
+								end
+							end
 						elseif c == "rbxassetid://1629547638" then
 							t22.tokenlink[u] = true
 						else
@@ -6573,6 +6582,14 @@ do
 					t17:Add("collectibles2", workspace.Collectibles.ChildRemoved:Connect(function(u)
 						t22.tokenlink[u] = nil
 						t22.tokens[u] = nil
+
+						if t22.tokenRetry then
+							t22.tokenRetry[u] = nil
+						end
+
+						if t22.tokenTries then
+							t22.tokenTries[u] = nil
+						end
 					end))
 				end
 
@@ -8042,7 +8059,7 @@ do
 						end
 					end
 				end
-				v201 = function(p223, p224, p225)
+				v201 = function(p223, p224, p225, p226)
 					if v19().Health == 0 then
 						error("return", 0)
 					end
@@ -8077,6 +8094,11 @@ do
 					stopMovement()
 
 					local maxVelocity = tweenSpeed * 10
+
+					if p226 and maxVelocity > p226 then
+						maxVelocity = p226
+					end
+
 					local v980 = v40(p223) / maxVelocity
 					local AlignPosition = Instance.new("AlignPosition")
 
@@ -8107,7 +8129,7 @@ do
 					local tweennoclip = t4.tweennoclip
 					local now = os.clock()
 
-					while tweennoclip == t4.tweennoclip and os.clock() - now < v980 + 2 and os.clock() - now < 30 and v19().Health > 0 and v40(p223) > 4 do
+					while tweennoclip == t4.tweennoclip and os.clock() - now < v980 + 2 and os.clock() - now < 30 and v19().Health > 0 and v40(p223, true) > 4 do
 						RunService.Heartbeat:Wait()
 					end
 
@@ -108463,9 +108485,39 @@ do
 						tween:Play()
 						n1 += 1
 						t16:Add(n1, function()
+							local waited = v1096 / 200 + (v1096 > 200 and 0.3 or 0.1)
 							tween.Completed:Wait()
 							task.wait(v1096 > 200 and 0.3 or 0.1)
 							t4.fasttween = nil
+
+							-- if the physical part was not touched, keep a virtual token so v2016 finishes it
+							local remaining = (tonumber(p271.Dur) or 10) - waited
+
+							if remaining > 0.2 and t22 then
+								local entry = {
+									Name = true,
+									Position = p271.Pos,
+									Rainbow = p271.Rainbow,
+									Icon = p271.Icon
+								}
+								local bucket = p271.Icon == "rbxassetid://1629547638" and t22.tokenlink or t22.tokens
+
+								n1 += 1
+								bucket[entry] = true
+								t16.list[n1] = task.delay(remaining, function()
+									if t22 then
+										bucket[entry] = nil
+
+										if t22.tokenRetry then
+											t22.tokenRetry[entry] = nil
+										end
+
+										if t22.tokenTries then
+											t22.tokenTries[entry] = nil
+										end
+									end
+								end)
+							end
 						end)
 					elseif p271.Icon == "rbxassetid://1629547638" then
 						local t98 = {
@@ -108480,6 +108532,14 @@ do
 						t16.list[n1] = task.delay(p271.Dur, function()
 							if t22 then
 								t22.tokenlink[t98] = nil
+
+								if t22.tokenRetry then
+									t22.tokenRetry[t98] = nil
+								end
+
+								if t22.tokenTries then
+									t22.tokenTries[t98] = nil
+								end
 							end
 						end)
 					else
@@ -108495,6 +108555,14 @@ do
 						t16.list[n1] = task.delay(p271.Dur, function()
 							if t22 then
 								t22.tokens[t99] = nil
+
+								if t22.tokenRetry then
+									t22.tokenRetry[t99] = nil
+								end
+
+								if t22.tokenTries then
+									t22.tokenTries[t99] = nil
+								end
 							end
 						end)
 					end
@@ -112765,7 +112833,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					for k in pairs(t22.tokenlink) do
-						if not p324.checkheight or math.abs(k.Position.Y - v18().Position.Y) < 6 then
+						local retryAt = t22.tokenRetry and t22.tokenRetry[k]
+
+						if (not retryAt or retryAt <= os.clock()) and (not p324.checkheight or math.abs(k.Position.Y - v18().Position.Y) < 6) then
 							if not p324.ignorefield or v55(k.Position) then
 								if p324.ignorefield then
 									continue
@@ -112794,36 +112864,40 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					for k in pairs(t22.tokens) do
-						local v1834 = k.Name == true
-						local Icon = v1834 and k.Icon or k.FrontDecal.Texture
+						local retryAt = t22.tokenRetry and t22.tokenRetry[k]
 
-						if (p324.loot2 or not ((autofarm.ignorehoneytokens or p324.loot) and (Icon == "rbxassetid://1472135114" or Icon == "rbxassetid://2028574353"))) and (not p324.checkheight or math.abs(k.Position.Y - v18().Position.Y) < 6) and not ((not p324.ignorefield or v55(k.Position)) and (p324.ignorefield or v55(k.Position) ~= u49)) then
-							if not p324.avoid or not v282(k.Position, p324.avoid) then
-								local v1836 = v40(k.Position, true)
+						if not retryAt or retryAt <= os.clock() then
+							local v1834 = k.Name == true
+							local Icon = v1834 and k.Icon or k.FrontDecal.Texture
 
-								if not p324.ignoreprio and (not t155 or v1836 < t155.d) and (v1834 and k.Rainbow or not v1834 and k:FindFirstChild("Spots") or p324.loot and t27.sprout[string.match(Icon, "%d+")] or not p324.loot and t27.autofarm[string.match(Icon, "%d+")]) then
-									t155 = {
-										d = v1836,
-										v = k
-									}
-								elseif not p324.range or (p324.origin - k.Position).magnitude < p324.range then
-									local v1837 = t153[Icon]
-									local v1838
+							if (p324.loot2 or not ((autofarm.ignorehoneytokens or p324.loot) and (Icon == "rbxassetid://1472135114" or Icon == "rbxassetid://2028574353"))) and (not p324.checkheight or math.abs(k.Position.Y - v18().Position.Y) < 6) and not ((not p324.ignorefield or v55(k.Position)) and (p324.ignorefield or v55(k.Position) ~= u49)) then
+								if not p324.avoid or not v282(k.Position, p324.avoid) then
+									local v1836 = v40(k.Position, true)
 
-									if v1837 then
-										local v1839 = u21(t9.BuffTile, v1837)
-
-										if v1839 then
-											v1838 = (v1839.TimerDur - (os.time() - v1839.TimerStart)) / v1839.TimerDur
-										end
-									end
-
-									if (not t154 or v1838 and (not t154.timeleft or v1838 < t154.timeleft) or not t154.timeleft and v1836 < t154.d) and (p324.loot or p324.skipoverlap or not t2.autofarm.farmballoons2 and not t2.autofarm.farmmarks or t5:check(k.Position)) then
-										t154 = {
+									if not p324.ignoreprio and (not t155 or v1836 < t155.d) and (v1834 and k.Rainbow or not v1834 and k:FindFirstChild("Spots") or p324.loot and t27.sprout[string.match(Icon, "%d+")] or not p324.loot and t27.autofarm[string.match(Icon, "%d+")]) then
+										t155 = {
 											d = v1836,
-											v = k,
-											timeleft = v1838
+											v = k
 										}
+									elseif not p324.range or (p324.origin - k.Position).magnitude < p324.range then
+										local v1837 = t153[Icon]
+										local v1838
+
+										if v1837 then
+											local v1839 = u21(t9.BuffTile, v1837)
+
+											if v1839 then
+												v1838 = (v1839.TimerDur - (os.time() - v1839.TimerStart)) / v1839.TimerDur
+											end
+										end
+
+										if (not t154 or v1838 and (not t154.timeleft or v1838 < t154.timeleft) or not t154.timeleft and v1836 < t154.d) and (p324.loot or p324.skipoverlap or not t2.autofarm.farmballoons2 and not t2.autofarm.farmmarks or t5:check(k.Position)) then
+											t154 = {
+												d = v1836,
+												v = k,
+												timeleft = v1838
+											}
+										end
 									end
 								end
 							end
@@ -114242,42 +114316,229 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return true
 			end
 			local function v2014(p348, p349)
-				if v40(p348.Position, true) > 4 then
+				local isVirtual = p348.Name == true
+				local now = os.clock()
+				local lastMove = 0
+				local originalWalkSpeed = v19().WalkSpeed
+				local capped = false
+
+				if v40(p348.Position, true) > 3 then
 					v19():MoveTo(p348.Position)
 				end
 
-				local now = os.clock()
-
 				while true do
-					if not RunService.Heartbeat:Wait() then
-						return
-					elseif os.clock() - now > 6 or p348.Name ~= true and not p348.Parent or p348.Name == true and not t22[p349][p348.ID] or p348.Name ~= true and p348.Attachment.BillboardGuiBack.FrontCircle1.Rotation < 90 or p348.Name == true and p348.ChargeStart and os.clock() - p348.ChargeStart > 1 then
+					local dt = RunService.Heartbeat:Wait()
+
+					if not dt then
 						break
+					end
+
+					local seen = isVirtual and (t22[p349] and t22[p349][p348.ID] ~= nil) or not isVirtual and p348.Parent ~= nil
+
+					if not seen or not isVirtual and (not p348.Attachment or p348.Attachment.BillboardGuiBack.FrontCircle1.Rotation < 90) or isVirtual and p348.ChargeStart and os.clock() - p348.ChargeStart > 1 then
+						if isVirtual then
+							if t22[p349] then
+								t22[p349][p348.ID] = nil
+							end
+						else
+							t22[p349][p348] = nil
+						end
+
+						if capped then
+							v19().WalkSpeed = originalWalkSpeed
+						end
+
+						return true
+					end
+
+					if os.clock() - now > 6 then
+						break
+					end
+
+					local hum = v19()
+
+					if hum.WalkSpeed > 60 then
+						hum.WalkSpeed = 60
+						capped = true
+					end
+
+					if v40(p348.Position, true) > 3 and os.clock() - lastMove > 0.04 then
+						hum:MoveTo(p348.Position)
+						lastMove = os.clock()
 					end
 				end
 
-				t22[p349][p348] = nil
+				if capped then
+					v19().WalkSpeed = originalWalkSpeed
+				end
 
-				return true
+				return false
 			end
 			local function v2016(p350)
-				v19():MoveTo(p350.Position)
+				local tokenPos = p350.Position
+				local tokenVirtual = p350.Name == true
+				local hum = v19()
+				local originalWalkSpeed = hum.WalkSpeed
+				local capped = false
 
-				local v2017 = os.clock() + 1 + v40(p350.Position, true) / v19().WalkSpeed
-				local now = os.clock()
+				local function stillTracked()
+					if tokenVirtual then
+						return t22.tokenlink[p350] ~= nil or t22.tokens[p350] ~= nil
+					end
+
+					return p350.Parent ~= nil
+				end
+
+				local function clearToken()
+					t22.tokenlink[p350] = nil
+					t22.tokens[p350] = nil
+
+					if t22.tokenRetry then
+						t22.tokenRetry[p350] = nil
+					end
+
+					if t22.tokenTries then
+						t22.tokenTries[p350] = nil
+					end
+				end
+
+				local function capWalkSpeed()
+					local ws = v19().WalkSpeed
+
+					if ws > 60 then
+						hum.WalkSpeed = 60
+						capped = true
+					end
+				end
+
+				local function restoreWalkSpeed()
+					if capped then
+						if v19().WalkSpeed <= 60 then
+							v19().WalkSpeed = originalWalkSpeed
+						end
+
+						capped = false
+					end
+				end
+
+				if not stillTracked() then
+					clearToken()
+
+					return true
+				end
+
+				local tweenMode = t2.vars.movement == "Tween"
+				local dist = v40(tokenPos, true)
+
+				-- In Tween mode cover the long part of the trip with a capped physics tween,
+				-- then finish with a precise low-speed walk + dwell so the server registers Touched.
+				if tweenMode and dist > 15 and v40(tokenPos) > 15 then
+					pcall(v201, tokenPos, nil, true, 240)
+
+					local waitUntil = os.clock() + 0.6
+
+					while os.clock() < waitUntil do
+						local st = v19():GetState()
+
+						if st ~= Enum.HumanoidStateType.Physics and st ~= Enum.HumanoidStateType.Freefall and st ~= Enum.HumanoidStateType.Jumping then
+							break
+						end
+
+						if not RunService.Heartbeat:Wait() then
+							restoreWalkSpeed()
+
+							return
+						end
+					end
+
+					dist = v40(tokenPos, true)
+				end
+
+				local budget = math.clamp(dist / 60 * 1.8 + 2.5, 2.5, 12)
+				local deadline = os.clock() + budget
+				local nearSince = nil
+				local collected = false
+
+				capWalkSpeed()
+				hum:MoveTo(tokenPos)
 
 				while true do
-					if not RunService.Heartbeat:Wait() or p350.Name ~= true and not p350.Parent or v40(p350.Position) > 200 then
+					local dt = RunService.Heartbeat:Wait()
+
+					if not dt then
+						restoreWalkSpeed()
+
 						return
-					elseif v40(p350.Position, true) < 4 or v2017 < os.clock() or os.clock() - now > 4 then
+					end
+
+					if not stillTracked() then
+						collected = true
+
+						break
+					end
+
+					if v40(tokenPos) > 300 then
+						break
+					end
+
+					local now = os.clock()
+					local hdist = v40(tokenPos, true)
+
+					capWalkSpeed()
+
+					if hdist <= 3.5 then
+						if not nearSince then
+							nearSince = now
+						end
+
+						-- keep steering onto the token and dwell there so Touched fires
+						hum:MoveTo(tokenPos)
+
+						if tokenVirtual then
+							if now - nearSince >= 0.2 then
+								collected = true
+
+								break
+							end
+						elseif p350.Parent == nil then
+							collected = true
+
+							break
+						elseif now - nearSince >= 0.6 then
+							break
+						end
+					else
+						nearSince = nil
+						hum:MoveTo(tokenPos)
+					end
+
+					if now > deadline then
 						break
 					end
 				end
 
-				t22.tokenlink[p350] = nil
-				t22.tokens[p350] = nil
+				restoreWalkSpeed()
 
-				return true
+				if collected or not stillTracked() then
+					clearToken()
+
+					return true
+				end
+
+				-- not confirmed: keep the token tracked and retry after a short cooldown
+				t22.tokenRetry = t22.tokenRetry or {}
+				t22.tokenTries = t22.tokenTries or {}
+
+				local tries = (t22.tokenTries[p350] or 0) + 1
+				t22.tokenTries[p350] = tries
+
+				if tries >= 6 then
+					clearToken()
+				else
+					t22.tokenRetry[p350] = os.clock() + math.min(0.5 * tries, 2)
+				end
+
+				return false
 			end
 
 			v105 = function(p351)
